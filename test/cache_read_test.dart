@@ -113,4 +113,114 @@ void main() {
       expect(Backend.instance.cachedOrdersTodayCount(), 0);
     });
   });
+
+  group('one-shot order reads come from the cache, never Firestore (7c)', () {
+    setUp(() {
+      // No Firebase app exists in tests: any Firestore call throws,
+      // so a passing test proves the method reads the cache only.
+      Backend.instance.initialized = true;
+    });
+
+    test('customersList derives customers from cached orders', () async {
+      _seed(orders: [
+        {
+          'id': 'o1',
+          'status': 'delivered',
+          'customerPhone': '01000000001',
+          'customerName': 'A',
+          'amountDue': 100,
+          'createdAt': '2026-11-28T10:00:00',
+        },
+        {
+          'id': 'o2',
+          'status': 'new',
+          'customerPhone': '01000000001',
+          'customerName': 'A',
+          'amountDue': 50,
+          'createdAt': '2026-11-28T11:00:00',
+        },
+        {
+          'id': 'o3',
+          'status': 'delivered',
+          'customerPhone': '01000000002',
+          'customerName': 'B',
+          'amountDue': 200,
+          'createdAt': '2026-11-28T09:00:00',
+        },
+      ]);
+      final customers = await Backend.instance.customersList();
+      expect(customers.length, 2);
+      final a = customers.firstWhere((c) => c['phone'] == '01000000001');
+      expect(a['ordersCount'], 2);
+      expect(a['totalSpent'], 150.0);
+      final b = customers.firstWhere((c) => c['phone'] == '01000000002');
+      expect(b['ordersCount'], 1);
+      expect(b['totalSpent'], 200.0);
+    });
+
+    test('fetchOrdersByPhones returns the newest cached order per phone',
+        () async {
+      _seed(orders: [
+        {
+          'id': 'o1',
+          'customerPhone': '01000000001',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 11, 27, 10)),
+        },
+        {
+          'id': 'o2',
+          'customerPhone': '01000000001',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 11, 28, 10)),
+        },
+        {
+          'id': 'o3',
+          'customerPhone': '01000000002',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 11, 28, 9)),
+        },
+      ]);
+      final byPhone = await Backend.instance.fetchOrdersByPhones(
+          ['01000000001', '01000000002', '01000000009']);
+      expect(byPhone.keys.toSet(), {'01000000001', '01000000002'});
+      expect(byPhone['01000000001']!['id'], 'o2');
+      expect(byPhone['01000000002']!['id'], 'o3');
+      // The moot-badge cast (createdAt as Timestamp?) still works
+      // on the cached maps.
+      expect(byPhone['01000000001']!['createdAt'], isA<Timestamp>());
+    });
+
+    test('isPhoneOrdered answers from cached orders', () async {
+      _seed(orders: [
+        {
+          'id': 'o1',
+          'customerPhone': '01000000001',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 11, 28, 10)),
+        },
+      ]);
+      expect(
+          await Backend.instance
+              .isPhoneOrdered('01000000001', DateTime.utc(2026, 11, 28, 9)),
+          isTrue);
+      expect(
+          await Backend.instance
+              .isPhoneOrdered('01000000001', DateTime.utc(2026, 11, 28, 11)),
+          isFalse);
+      expect(
+          await Backend.instance
+              .isPhoneOrdered('01000000002', DateTime.utc(2026, 11, 28, 9)),
+          isFalse);
+      expect(await Backend.instance.isPhoneOrdered('01000000001', null),
+          isFalse);
+    });
+
+    test('fetchOrder returns the cached order map, null when missing',
+        () async {
+      _seed(orders: [
+        {'id': 'o1', 'clientOrderId': 'ord-1', 'status': 'new'},
+      ]);
+      final byId = await Backend.instance.fetchOrder('o1');
+      expect(byId?['status'], 'new');
+      final byClient = await Backend.instance.fetchOrder('ord-1');
+      expect(byClient?['id'], 'o1');
+      expect(await Backend.instance.fetchOrder('nope'), isNull);
+    });
+  });
 }

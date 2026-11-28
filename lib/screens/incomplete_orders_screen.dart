@@ -263,16 +263,18 @@ class _IncompleteOrdersTabState extends State<_IncompleteOrdersTab> {
 }
 
 /// Open one order by id in the shared order-detail dialog (the
-/// moot badge's target). A missing order shows a snack, never a
-/// blank dialog.
+/// moot badge's target). The order comes from the synced cache (7c);
+/// an order that has not synced yet shows a snack, never a blank
+/// dialog.
 Future<void> openMootOrder(BuildContext context, String orderId) async {
-  final snap = await Backend.instance.fetchOrder(orderId);
+  final order = await Backend.instance.fetchOrder(orderId);
   if (!context.mounted) return;
-  if (!snap.exists) {
-    _snack(context, 'الطلب مش موجود');
+  if (order == null) {
+    _snack(context, 'الطلب مش موجود في النسخة المحفوظة — اعمل مزامنة الأول');
     return;
   }
-  await _showOrderDetail(context, snap.id, snap.data() ?? {});
+  await _showOrderDetail(
+      context, (order['id'] ?? orderId) as String, order);
 }
 
 /// Draft detail: contact data (both phones, governorate + detailed

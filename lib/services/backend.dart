@@ -2033,17 +2033,12 @@ class Backend {
 
   /// Derived customers (grouped by phone, from orders) — the
   /// queryable exposure for the customers UI (v1.4 §4.4, file 8).
-  /// Reads at most [limit] recent orders; the export path uses
-  /// deriveCustomers() over the full export instead.
+  /// 7c: derived from the synced cache (the most recent [limit]
+  /// cached orders), never a live orders read outside a sync press.
   Future<List<Map<String, dynamic>>> customersList({int limit = 500}) async {
     _requireInit();
-    final snap = await db
-        .collection('orders')
-        .orderBy('createdAt', descending: true)
-        .limit(limit)
-        .get();
-    final orders = snap.docs.map((d) => _jsonDoc(d.id, d.data())).toList();
-    return deriveCustomers(orders);
+    return deriveCustomers(
+        cachedOrdersNewestFirst.take(limit).toList());
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> shippingCompaniesStream() =>
@@ -2588,6 +2583,17 @@ class Backend {
     Diagnostics.instance.log('Team member removed: $uid');
   }
 
+  // 7c: these two analytics `items` listeners STAY live, by design.
+  // Their data is not in the 1.1.6 cache (schema v1 holds orders,
+  // products, inventory, productCosts, admins, settings) and there
+  // is no cached equivalent: the dashboard KPI grid and funnel need
+  // session-level visit data. Adding analytics collections to the
+  // sync would expand the cache schema and the per-sync read budget
+  // — a design decision, not a cache fix. They are not orders /
+  // products / inventory, so they are outside the 1.1.6 listener
+  // removal list. Gating them would hide the visits / avg-time /
+  // abandoned KPIs behind an explicit action — an owner UX decision
+  // (the subscription site is the dashboard screen, not this file).
   Stream<QuerySnapshot<Map<String, dynamic>>> sessionsStream() => db
       .collection('analytics')
       .doc('sessions')
@@ -2910,10 +2916,13 @@ class Backend {
     return snap.data();
   }
 
-  /// One order by id, one-shot (the moot badge opens its detail).
-  Future<DocumentSnapshot<Map<String, dynamic>>> fetchOrder(String id) async {
+  /// One order by id, from the synced cache (7c — the moot badge
+  /// opens its detail from the cache; an order that has not synced
+  /// yet is missing here, never a live read outside a sync press).
+  /// Returns the cached doc map, or null when it is not in the cache.
+  Future<Map<String, dynamic>?> fetchOrder(String id) async {
     _requireInit();
-    return db.collection('orders').doc(id).get();
+    return cachedOrderById(id);
   }
 
   /// Drafts created today that carry a valid phone (dashboard funnel
@@ -2987,54 +2996,35 @@ class Backend {
   }
 
   /// True when this phone placed a real order at or after [since].
-  /// Single-field query (limit 10) + client-side date filter — no
-  /// composite index needed. A null [since] (draft without a
-  /// createdAt) can never be established as moot.
+  /// 7c: answered from the synced cache, never a live orders query.
+  /// A null [since] (draft without a createdAt) can never be
+  /// established as moot.
   Future<bool> isPhoneOrdered(String phone, DateTime? since) async {
     _requireInit();
     if (since == null) return false;
-    final snap = await db
-        .collection('orders')
-        .where('customerPhone', isEqualTo: phone)
-        .limit(10)
-        .get();
-    for (final doc in snap.docs) {
-      final createdAt = (doc.data()['createdAt'] as Timestamp?)?.toDate();
-      if (createdAt != null && !createdAt.isBefore(since)) return true;
+    final sinceMs = since.millisecondsSinceEpoch;
+    for (final order in syncSnapshot.value.collections['orders'] ?? const []) {
+      if ((order['customerPhone'] ?? '') != phone) continue;
+      if (docEpochMillis(order['createdAt']) >= sinceMs) return true;
     }
     return false;
   }
 
   /// The newest real order per phone (for the list-time "already
-  /// ordered" badge). One `whereIn` query per chunk of 10 phones —
-  /// the visible page is 20 drafts, so at most two queries.
+  /// ordered" badge). 7c: read from the synced cache — the cached
+  /// orders are newest-first, so the first order seen per phone is
+  /// its newest. No live whereIn query outside a sync press.
   Future<Map<String, Map<String, dynamic>>> fetchOrdersByPhones(
       List<String> phones) async {
     _requireInit();
     final out = <String, Map<String, dynamic>>{};
-    final unique = phones.where((p) => p.trim().isNotEmpty).toSet().toList();
-    for (var start = 0; start < unique.length; start += 10) {
-      final chunk = unique.sublist(
-          start, (start + 10).clamp(0, unique.length));
-      final snap = await db
-          .collection('orders')
-          .where('customerPhone', whereIn: chunk)
-          .limit(50)
-          .get();
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        final phone = (data['customerPhone'] ?? '') as String;
-        final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
-        final prev = out[phone];
-        final prevAt = prev == null
-            ? null
-            : (prev['createdAt'] as Timestamp?)?.toDate();
-        if (prev == null ||
-            (createdAt != null &&
-                (prevAt == null || createdAt.isAfter(prevAt)))) {
-          out[phone] = {'id': doc.id, ...data};
-        }
-      }
+    final unique = phones.where((p) => p.trim().isNotEmpty).toSet();
+    if (unique.isEmpty) return out;
+    for (final order in cachedOrdersNewestFirst) {
+      final phone = (order['customerPhone'] ?? '') as String;
+      if (phone.isEmpty || !unique.contains(phone)) continue;
+      if (out.containsKey(phone)) continue;
+      out[phone] = order;
     }
     return out;
   }
@@ -3470,21 +3460,24 @@ class Backend {
   // The audit entry is written AFTER the order commits now, so a
   // crash (or a failed post-commit write) can leave an order with
   // no matching audit entry — an "orphan". The check below is the
-  // on-demand backstop: bounded to the most recent 100 orders, run
-  // only when an admin taps the button in the Orders tab.
+  // on-demand backstop: bounded to the most recent 100 synced
+  // orders, run only when an admin taps the button in the Orders tab.
 
   /// The most recent [limit] orders (newest first) whose audit
   /// entry is missing: no audit doc exists for the order's auditId,
   /// or the order carries no auditId at all. Each entry is the
   /// order map plus its 'id'.
+  ///
+  /// 7c: the candidates come from the synced cache — the audit gets
+  /// below stay live. The audit collection is not cached, and the
+  /// check's nature is live verification: an order whose audit entry
+  /// landed after the last sync must not be flagged, and an order
+  /// created after the last sync is not scanned until it syncs.
+  /// The check runs only when an admin taps "فحص" in the Orders tab,
+  /// never as part of a screen load.
   Future<List<Map<String, dynamic>>> findOrphanOrders({int limit = 100}) async {
     _requireInit();
-    final snap = await db
-        .collection('orders')
-        .orderBy('createdAt', descending: true)
-        .limit(limit)
-        .get();
-    final orders = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final orders = cachedOrdersNewestFirst.take(limit).toList();
     // One audit get per order, in parallel — a sequential walk over
     // 100 orders would take seconds.
     final auditSnaps =

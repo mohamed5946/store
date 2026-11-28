@@ -14,6 +14,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Cache schema version. A snapshot with another version is
@@ -103,7 +104,7 @@ class OutboxEntry {
         'kind': kind,
         'collection': collection,
         'docId': docId,
-        'fields': fields,
+        'fields': encodeCacheValue(fields),
         'state': state.name,
         'attempts': attempts,
         'reason': reason,
@@ -116,7 +117,10 @@ class OutboxEntry {
       kind: (json['kind'] ?? '') as String,
       collection: (json['collection'] ?? '') as String,
       docId: (json['docId'] ?? '') as String,
-      fields: Map<String, dynamic>.from((json['fields'] as Map?) ?? {}),
+      fields: (decodeCacheValue(
+                Map<String, dynamic>.from((json['fields'] as Map?) ?? {}),
+              ) as Map<String, dynamic>?) ??
+          {},
       state: _outboxStateFrom((json['state'] ?? 'pending') as String),
       attempts: (json['attempts'] as num?)?.toInt() ?? 0,
       reason: json['reason'] as String?,
@@ -206,6 +210,106 @@ bool isSyncStale(
 bool syncWouldExceedBudget(int readsSoFar, int nextPageSize) =>
     readsSoFar + nextPageSize > storePerSyncReadBudget;
 
+/// JSON-safe encoding for values Firestore returns that `jsonEncode`
+/// cannot write (7c). A Firestore [Timestamp] has no `toJson`, so a
+/// snapshot holding real docs could never persist: the save threw,
+/// the failure was only logged, and the cache died on restart.
+///
+/// A Timestamp is stored as a tagged map and revived to a Timestamp
+/// on load, so a save -> load round-trip is identical (same type,
+/// same seconds/nanoseconds). The tag is recognised only on a map
+/// with EXACTLY the marker keys, so a real doc field can never be
+/// mistaken for one. Plain ISO strings stay strings: the codebase
+/// already uses them for DateTimes (lastSyncAt, discountSetAt), and
+/// the existing consumers read both forms. A [FieldValue]
+/// server-timestamp sentinel is never stored in a snapshot (pulls
+/// resolve it, the outbox is plain JSON) — if one ever slips in, it
+/// encodes to a marker and decodes to null instead of failing the
+/// whole save.
+const String _cacheValueTypeKey = '__type';
+
+/// Encodes one cached value to a JSON-safe form, recursing into
+/// maps and lists. JSON-native values pass through untouched.
+/// Encoding an already-encoded value is a no-op (the tagged maps
+/// contain only strings and ints).
+Object? encodeCacheValue(Object? value) {
+  if (value is Timestamp) {
+    return <String, dynamic>{
+      _cacheValueTypeKey: 'Timestamp',
+      'seconds': value.seconds,
+      'nanoseconds': value.nanoseconds,
+    };
+  }
+  if (value is DateTime) {
+    return <String, dynamic>{
+      _cacheValueTypeKey: 'DateTime',
+      'iso': value.toIso8601String(),
+    };
+  }
+  if (value is FieldValue) {
+    // A server-timestamp sentinel: no local value to keep.
+    return <String, dynamic>{_cacheValueTypeKey: 'ServerTimestamp'};
+  }
+  if (value is Map) {
+    final out = <String, dynamic>{};
+    for (final e in value.entries) {
+      out[e.key.toString()] = encodeCacheValue(e.value);
+    }
+    return out;
+  }
+  if (value is List) {
+    return value.map(encodeCacheValue).toList();
+  }
+  return value;
+}
+
+/// Decodes one value produced by [encodeCacheValue], reviving
+/// tagged maps to their Firestore/Dart values. Unknown maps and
+/// JSON-native values pass through untouched.
+Object? decodeCacheValue(Object? value) {
+  if (value is Map) {
+    final type = value[_cacheValueTypeKey];
+    if (type == 'Timestamp' &&
+        value.length == 3 &&
+        value['seconds'] is int &&
+        value['nanoseconds'] is int) {
+      return Timestamp(
+        value['seconds'] as int,
+        value['nanoseconds'] as int,
+      );
+    }
+    if (type == 'DateTime' &&
+        value.length == 2 &&
+        value['iso'] is String) {
+      return DateTime.tryParse(value['iso'] as String);
+    }
+    if (type == 'ServerTimestamp' && value.length == 1) {
+      return null;
+    }
+    final out = <String, dynamic>{};
+    for (final e in value.entries) {
+      out[e.key.toString()] = decodeCacheValue(e.value);
+    }
+    return out;
+  }
+  if (value is List) {
+    return value.map(decodeCacheValue).toList();
+  }
+  return value;
+}
+
+/// Epoch millis of a cached date value: Timestamp (revived on load),
+/// DateTime, raw millis, or an ISO string. Null when the value is
+/// missing or unparseable — undated docs sort last and never count
+/// as today.
+int? _cacheDocEpochMillis(Object? raw) {
+  if (raw is Timestamp) return raw.millisecondsSinceEpoch;
+  if (raw is DateTime) return raw.millisecondsSinceEpoch;
+  if (raw is num) return raw.toInt();
+  if (raw is String) return DateTime.tryParse(raw)?.millisecondsSinceEpoch;
+  return null;
+}
+
 /// Drops docs older than the history window (by createdAt). Docs
 /// without a parseable date are kept — age cannot be judged.
 List<Map<String, dynamic>> evictOldDocs(
@@ -215,10 +319,9 @@ List<Map<String, dynamic>> evictOldDocs(
 }) {
   final cutoff = (now ?? DateTime.now()).subtract(Duration(days: days));
   return docs.where((d) {
-    final raw = d['createdAt'];
-    final at = raw is String ? DateTime.tryParse(raw) : null;
+    final at = _cacheDocEpochMillis(d['createdAt']);
     if (at == null) return true;
-    return !at.isBefore(cutoff);
+    return !DateTime.fromMillisecondsSinceEpoch(at).isBefore(cutoff);
   }).toList();
 }
 
@@ -228,8 +331,10 @@ bool isCacheSchemaValid(Map<String, dynamic>? snapshot) =>
 
 /// JSON byte size of a snapshot — the storage estimate for the
 /// owner quota view (labelled an estimate, not a Console total).
+/// Encodes through [encodeCacheValue] first, so a snapshot holding
+/// live Firestore values is measurable without throwing.
 int estimateSnapshotBytes(Map<String, dynamic> snapshot) =>
-    utf8.encode(jsonEncode(snapshot)).length;
+    utf8.encode(jsonEncode(encodeCacheValue(snapshot))).length;
 
 /// One cached snapshot (schema v1).
 class StoreCacheSnapshot {
@@ -274,7 +379,10 @@ class StoreCacheSnapshot {
         'schemaVersion': schemaVersion,
         'lastSyncAt': lastSyncAt?.toIso8601String(),
         'collections': {
-          for (final e in collections.entries) e.key: e.value,
+          for (final e in collections.entries)
+            e.key: e.value
+                .map((d) => encodeCacheValue(d) as Map<String, dynamic>)
+                .toList(),
         },
         'outbox': outbox.map((e) => e.toJson()).toList(),
         'collectionSyncTimes': {
@@ -292,7 +400,8 @@ class StoreCacheSnapshot {
       final raw = rawCollections[name] as List?;
       collections[name] = (raw ?? [])
           .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
+          .map((m) => decodeCacheValue(Map<String, dynamic>.from(m))
+              as Map<String, dynamic>)
           .toList();
     }
     final rawOutbox = (json['outbox'] as List?) ?? [];

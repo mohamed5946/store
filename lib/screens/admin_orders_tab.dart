@@ -169,7 +169,7 @@ class _OrdersTabState extends State<_OrdersTab> {
             subtitle: Text(_orphans == null
                 ? 'لو انقطع الاتصال بعد حفظ طلب وقبل كتابة قيد التدقيق، الطلب يفضل موجود بس من غير قيد'
                 : _orphans!.isEmpty
-                    ? 'مفيش طلبات يتيمة في آخر 100 طلب — كله تمام'
+                    ? 'مفيش طلبات يتيمة في آخر 100 طلب متزامن — كله تمام'
                     : 'لقينا ${_orphans!.length} طلب من غير قيد تدقيق'),
             trailing: _checkingOrphans
                 ? const SizedBox(

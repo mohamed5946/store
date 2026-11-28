@@ -1,6 +1,10 @@
 // 1.1.6 Task 7 — cache + manual sync + outbox + quota tests
 // (TDD red first). Budgets: 90-day window, page 500, per-sync cap
 // 5,000 reads, guardrail 40,000 reads/day, stale after 24h.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:storeadmin/core/sync_cache.dart';
@@ -295,6 +299,168 @@ void main() {
       expect(result.success, isFalse);
       expect(result.snapshot.lastSyncAt, isNull);
       expect(result.readsUsed, lessThanOrEqualTo(storePerSyncReadBudget));
+    });
+  });
+
+  group('Timestamp-safe cache serialization (7c)', () {
+    Future<Directory> _tempDir() =>
+        Directory.systemTemp.createTemp('store_cache_7c_');
+
+    StoreCacheSnapshot _snapshotWithRealDocs() {
+      final Map<String, dynamic> order = {
+        'id': 'ord-1',
+        'clientOrderId': 'ord-1',
+        'status': 'new',
+        'createdAt': Timestamp(1793112000, 123456789),
+        'updatedAt': Timestamp(1793112000, 0),
+        'amountDue': 250,
+        'items': [
+          {'productId': 'p1', 'qty': 2, 'price': 100},
+        ],
+        'customer': {'name': 'Test', 'phone': '01000000000'},
+        'notes': null,
+        'paid': true,
+      };
+      return StoreCacheSnapshot(
+        lastSyncAt: DateTime.utc(2026, 11, 28, 12),
+        collections: {
+          'orders': [order],
+          'products': [
+            {
+              'id': 'p1',
+              'name': 'Prod',
+              'discountSetAt': Timestamp(1793000000, 500000000),
+            },
+          ],
+          'inventory': [],
+          'productCosts': [],
+          'admins': [],
+          'settings': [],
+        },
+      );
+    }
+
+    test('a snapshot with real Firestore docs round-trips save -> load identically',
+        () async {
+      final dir = await _tempDir();
+      try {
+        final snap = _snapshotWithRealDocs();
+        await StoreCacheFile.writeTo(dir, snap);
+        final loaded = await StoreCacheFile.readFrom(dir);
+        expect(loaded.lastSyncAt, DateTime.utc(2026, 11, 28, 12));
+        final order = loaded.collections['orders']!.first;
+        expect(order['createdAt'], isA<Timestamp>());
+        expect((order['createdAt'] as Timestamp).seconds, 1793112000);
+        expect((order['createdAt'] as Timestamp).nanoseconds, 123456789);
+        expect(order['updatedAt'], isA<Timestamp>());
+        expect(order['amountDue'], 250);
+        expect(order['paid'], isTrue);
+        expect(order['notes'], isNull);
+        expect(order['items'], [
+          {'productId': 'p1', 'qty': 2, 'price': 100},
+        ]);
+        expect(order['customer'], {'name': 'Test', 'phone': '01000000000'});
+        final product = loaded.collections['products']!.first;
+        expect(product['discountSetAt'], isA<Timestamp>());
+        expect((product['discountSetAt'] as Timestamp).seconds, 1793000000);
+        expect(
+            (product['discountSetAt'] as Timestamp).nanoseconds, 500000000);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('toJson of a Timestamp-bearing snapshot is JSON-safe', () {
+      final snap = _snapshotWithRealDocs();
+      expect(() => jsonEncode(snap.toJson()), returnsNormally);
+      expect(() => estimateSnapshotBytes(snap.toJson()), returnsNormally);
+      expect(estimateSnapshotBytes(snap.toJson()), isPositive);
+    });
+
+    test('a server-timestamp sentinel in a doc does not break the save',
+        () async {
+      final dir = await _tempDir();
+      try {
+        final snap = StoreCacheSnapshot(collections: {
+          'orders': [
+            {
+              'id': 'ord-9',
+              'status': 'new',
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+          ],
+          'products': [],
+          'inventory': [],
+          'productCosts': [],
+          'admins': [],
+          'settings': [],
+        });
+        await StoreCacheFile.writeTo(dir, snap);
+        final loaded = await StoreCacheFile.readFrom(dir);
+        expect(loaded.collections['orders']!.first['id'], 'ord-9');
+        // An unresolved sentinel has no local value — it decodes to
+        // null instead of failing the whole snapshot.
+        expect(loaded.collections['orders']!.first['updatedAt'], isNull);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('a corrupt cache file loads as an empty snapshot, never a crash',
+        () async {
+      final dir = await _tempDir();
+      try {
+        final file = File('${dir.path}/$storeCacheFileName');
+        await file.writeAsString('this is not json {{{');
+        final loaded = await StoreCacheFile.readFrom(dir);
+        expect(loaded.collections['orders'], isEmpty);
+        expect(loaded.lastSyncAt, isNull);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('an old-schema snapshot is discarded, not loaded', () async {
+      final dir = await _tempDir();
+      try {
+        final file = File('${dir.path}/$storeCacheFileName');
+        await file.writeAsString(jsonEncode({
+          'schemaVersion': 99,
+          'lastSyncAt': '2026-11-28T12:00:00',
+          'collections': {
+            'orders': [
+              {'id': 'ord-1', 'status': 'new'},
+            ],
+          },
+          'outbox': [],
+          'collectionSyncTimes': {},
+          'lastSyncFailed': false,
+        }));
+        final loaded = await StoreCacheFile.readFrom(dir);
+        expect(loaded.collections['orders'], isEmpty);
+        expect(loaded.lastSyncAt, isNull);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('90-day eviction judges Timestamp createdAt, not only ISO strings',
+        () {
+      final now = DateTime.utc(2026, 11, 28);
+      final docs = [
+        {
+          'id': 'new',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 11, 1)),
+        },
+        {
+          'id': 'old',
+          'createdAt': Timestamp.fromDate(DateTime.utc(2026, 8, 1)),
+        },
+      ];
+      expect(
+        evictOldDocs(docs, now: now).map((d) => d['id']),
+        ['new'],
+      );
     });
   });
 }
