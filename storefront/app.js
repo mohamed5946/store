@@ -2615,6 +2615,55 @@ function newAuditId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
   return 'au_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
+/* COST-STAMP-BEGIN
+ * 1.1.6 cost stamping (Task 10): pure helpers, dependency-free so the
+ * storefront test can extract this block (see
+ * test/storefront_cost_stamp_test.js).
+ * - unitCostForInventory: unitCost is the integer costPrice of the
+ *   inventory doc placeOrderTx already read (line.inv). A missing,
+ *   non-numeric or negative costPrice is NOT an error: the line gets
+ *   unitCost 0 and counts as missing — the order is never failed for
+ *   a missing cost; the missing-cost count on the order flags the
+ *   order approximate for the projection.
+ * - stampOrderLineCosts: the order lines with unitCost stamped on
+ *   each, plus the order's missingCostCount.
+ * - runOrderTxWithRetries: the transaction retries on
+ *   inventory-document contention (aborted / unavailable), up to
+ *   MAX_ORDER_TX_ATTEMPTS attempts total; anything else (validation,
+ *   permission-denied) is rethrown at once, never retried. */
+const MAX_ORDER_TX_ATTEMPTS = 3;
+function isTxContentionError(err) {
+  const code = (err && err.code) || '';
+  return code === 'aborted' || code === 'unavailable';
+}
+function unitCostForInventory(inv) {
+  const raw = inv == null ? null : inv.costPrice;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return { unitCost: 0, missing: true };
+  return { unitCost: Math.trunc(raw), missing: false };
+}
+function stampOrderLineCosts(lines) {
+  let missingCostCount = 0;
+  const items = (lines || []).map((l) => {
+    const stamped = unitCostForInventory(l.inv);
+    if (stamped.missing) missingCostCount += 1;
+    return { productId: l.productId, name: l.name, price: l.price, qty: l.qty, basePrice: l.basePrice, unitCost: stamped.unitCost };
+  });
+  return { items, missingCostCount };
+}
+async function runOrderTxWithRetries(runTx) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= MAX_ORDER_TX_ATTEMPTS; attempt++) {
+    try {
+      return await runTx();
+    } catch (err) {
+      if (!isTxContentionError(err)) throw err;
+      lastErr = err;
+      if (attempt === MAX_ORDER_TX_ATTEMPTS) throw err;
+    }
+  }
+  throw lastErr;
+}
+/* COST-STAMP-END */
 /* The order transaction. Returns { order, created, stockState } —
  * stockState is [{ productId, inStock }] from the inventory values the
  * transaction just wrote, for the §13 second write. Throws OrderError
@@ -2649,7 +2698,11 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
   }
   const auditId = newAuditId();
   let result;
-  await runTransaction(db, async (tx) => {
+  /* 1.1.6: the transaction retries on inventory-document contention
+   * (up to 3 attempts); repeated contention is a retryable error —
+   * submitOrder shows the generic "try again" modal for it. */
+  try {
+    await runOrderTxWithRetries(() => runTransaction(db, async (tx) => {
     const orderRef = doc(db, 'orders', orderId);
     /* Idempotency probe — VERIFIED TRUTH (2026-11-27): this get only
      * succeeds while the order does not exist yet. The rules deny an
@@ -2780,7 +2833,12 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
      * key is omitted when there is no checkout attempt, so the doc
      * alone reconstructs exactly what the customer saw).
      * NOTE: these new keys are denied by the pre-feature rules —
-     * they ship only after the Phase A dual-shape rules deploy. */
+     * they ship only after the Phase A dual-shape rules deploy.
+     * 1.1.6: every line also carries unitCost (stamped from the
+     * inventory costPrice read above) and the order carries
+     * missingCostCount — the number of lines whose cost was missing
+     * (unitCost 0); a missing cost never fails the order. */
+    const stamped = stampOrderLineCosts(lines);
     const order = {
       id: orderId,
       clientOrderId: orderId,
@@ -2790,7 +2848,8 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
       governorate: String(customer.governorate).trim(),
       detailedAddress: String(customer.detailedAddress).trim(),
       customerAddress: String(customer.address).trim(),
-      items: lines.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty, basePrice: l.basePrice })),
+      items: stamped.items,
+      missingCostCount: stamped.missingCostCount,
       subtotal,
       total,
       saleSavings: pricing.saleSavings,
@@ -2818,7 +2877,13 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
      * ONLY order + inventory reserves. The audit payload is rebuilt
      * there from the returned order (same fields, fresh timestamp). */
     result = { order, created: true, stockState };
-  });
+    }));
+  } catch (err) {
+    if (isTxContentionError(err)) {
+      throw new OrderError('ORDER_RETRY', 'تعذر إرسال الطلب، حاول تاني');
+    }
+    throw err;
+  }
   return result;
 }
 /* §13 second write: refresh products.inStock from the inventory values
