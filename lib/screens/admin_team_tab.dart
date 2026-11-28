@@ -13,6 +13,17 @@ part of 'admin_shell.dart';
 // at content level — a member without the team page sees only the
 // forbidden notice, never the member list.
 
+/// N1 (1.1.6): the Team page states in plain language that page
+/// permissions hide pages inside the app; they do not block data
+/// access for old app versions — update the app to enforce them.
+const Widget _teamLimitationNotice = Padding(
+  padding: EdgeInsets.only(top: 8, bottom: 8),
+  child: Text(
+    'صلاحيات الصفحات بتخفي الصفحات جوه البرنامج بس؛ مش بتمنع الوصول للبيانات من نسخ قديمة من البرنامج — حدّث البرنامج عشان تتطبق.',
+    style: TextStyle(fontSize: 12),
+  ),
+);
+
 class _TeamTab extends StatefulWidget {
   const _TeamTab();
 
@@ -77,7 +88,18 @@ class _TeamTabState extends State<_TeamTab> {
                     )
                   : null,
               body: docs.isEmpty
-                  ? const Center(child: Text('مفيش أعضاء فريق لسه'))
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('مفيش أعضاء فريق لسه'),
+                          // N1: the limitation notice shows even with
+                          // an empty team — otherwise the page states
+                          // nothing about what permissions do.
+                          if (canManage) _teamLimitationNotice,
+                        ],
+                      ),
+                    )
                   : StaggeredScope(
                       child: ListView.builder(
                         padding: const EdgeInsets.fromLTRB(
@@ -85,13 +107,11 @@ class _TeamTabState extends State<_TeamTab> {
                         itemCount: docs.length + (canManage ? 1 : 0),
                         itemBuilder: (context, i) {
                           if (i == docs.length) {
-                            return const Padding(
-                              padding: EdgeInsets.only(top: 8, bottom: 8),
-                              child: Text(
-                                'صلاحيات الصفحات بتخفي الصفحات جوه البرنامج بس؛ مش بتمنع الوصول للبيانات من نسخ قديمة من البرنامج — حدّث البرنامج عشان تتطبق.',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                            );
+                            // N1 (1.1.6): the Team page states in plain
+                            // language that page permissions hide pages
+                            // inside the app; they do not block data
+                            // access for old app versions.
+                            return _teamLimitationNotice;
                           }
                           final doc = docs[i];
                           final data = doc.data();
