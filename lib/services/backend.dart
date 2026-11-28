@@ -1201,6 +1201,17 @@ class Backend {
 
   /// First admin account (primary app, used right after the invite gate).
   /// Role is 'admin' here; the owner role is seeded manually (D5).
+  ///
+  /// N5 (1.1.6): this path is DEAD once the owner-only `admins`
+  /// rules deploy — a brand-new UID has no `admins` doc, so
+  /// `isOwner()` is false and the profile write is denied. After
+  /// deploy, first-admin creation is Console-only (manual seeding,
+  /// D5). The function stays for the pre-deploy window only; a
+  /// post-deploy denial surfaces as a plain BackendException telling
+  /// the user to use the Console, instead of a raw rules error. The
+  /// Auth account itself is created before the denied write (same
+  /// honest limit as member removal: an orphan Auth login can only
+  /// be deleted from the Console).
   Future<UserCredential> createFirstAdmin({
     required String email,
     required String phone,
@@ -1209,8 +1220,17 @@ class Backend {
     _requireInit();
     try {
       final cred = await auth.createUserWithEmailAndPassword(email: email, password: password);
-      await _writeAdminProfile(
-          uid: cred.user!.uid, email: email, phone: phone, role: 'admin');
+      try {
+        await _writeAdminProfile(
+            uid: cred.user!.uid, email: email, phone: phone, role: 'admin');
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') {
+          throw BackendException(
+              'إنشاء أول حساب أدمن من البرنامج متوقف بعد تفعيل قواعد المالك — الحساب الأول بيتسجل من الـ Console بس');
+        }
+        throw BackendException(
+            'تعذر حفظ بيانات الأدمن: ${e.message ?? e.code}');
+      }
       Diagnostics.instance.log('First admin created: $email');
       return cred;
     } on FirebaseAuthException catch (e) {
