@@ -50,13 +50,20 @@ String redactSecrets(String line) {
 }
 
 class DiagnosticsEntry {
-  DiagnosticsEntry(this.message, {DateTime? at}) : at = at ?? DateTime.now();
+  DiagnosticsEntry(this.message, {DateTime? at, this.category = 'general'})
+      : at = at ?? DateTime.now();
   final DateTime at;
   final String message;
+
+  /// Entry taxonomy (1.1.6): projection, sync, auth, permission,
+  /// write-through, general. Every entry carries its category so
+  /// the viewer can filter and the export stays searchable.
+  final String category;
 
   Map<String, dynamic> toJson() => {
         'message': message,
         'at': at.toIso8601String(),
+        'category': category,
       };
 
   factory DiagnosticsEntry.fromJson(Map<String, dynamic> json) {
@@ -65,6 +72,7 @@ class DiagnosticsEntry {
     return DiagnosticsEntry(
       redactSecrets(raw),
       at: parsed ?? DateTime.now(),
+      category: (json['category'] ?? 'general') as String,
     );
   }
 
@@ -114,12 +122,17 @@ class Diagnostics {
     _ready = true;
   }
 
-  void log(String message) {
+  void log(String message, {String category = 'general'}) {
     final next = List<DiagnosticsEntry>.from(entries.value)
-      ..insert(0, DiagnosticsEntry(redactSecrets(message)));
+      ..insert(
+          0, DiagnosticsEntry(redactSecrets(message), category: category));
     entries.value = next.take(maxEntries).toList();
     unawaited(_persist());
   }
+
+  /// Entries of one taxonomy category, newest first.
+  List<DiagnosticsEntry> entriesByCategory(String category) =>
+      entries.value.where((e) => e.category == category).toList();
 
   void clear() {
     entries.value = <DiagnosticsEntry>[];
@@ -141,13 +154,17 @@ class Diagnostics {
   /// The whole log as redacted plain text (newest first), for the
   /// in-app Export button. Every line is re-redacted here, so even
   /// an entry stored before redaction existed exports clean.
+  /// Non-general entries carry their category tag.
   String exportText() {
     final buffer = StringBuffer()
       ..writeln('Store Admin — diagnostics log')
       ..writeln('Exported ${DateTime.now().toIso8601String()}')
       ..writeln('Entries: ${entries.value.length}');
     for (final e in entries.value) {
-      buffer.writeln(redactSecrets(e.toString()));
+      final line = e.category == 'general'
+          ? e.toString()
+          : '[${e.category}] ${e.toString()}';
+      buffer.writeln(redactSecrets(line));
     }
     return buffer.toString();
   }

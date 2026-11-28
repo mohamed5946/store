@@ -77,4 +77,23 @@ void main() {
     expect(text, isNot(contains('xyz')));
     expect(text, contains('Entries: 2'));
   });
+
+  // 1.1.6: categorized entries (projection, sync, auth, permission,
+  // write-through). Category survives JSON round-trip; default is
+  // 'general'; the plain toString shape is unchanged.
+  test('categories are stored, filtered, and exported', () {
+    Diagnostics.instance.clear();
+    Diagnostics.instance.log('plain line');
+    Diagnostics.instance.log('sync pulled 2 orders', category: 'sync');
+    Diagnostics.instance.log('projection skipped ord-9', category: 'projection');
+    final entries = Diagnostics.instance.entries.value;
+    expect(entries.firstWhere((e) => e.message.contains('plain')).category, 'general');
+    expect(entries.firstWhere((e) => e.message.contains('sync')).category, 'sync');
+    expect(Diagnostics.instance.entriesByCategory('sync').length, 1);
+    expect(Diagnostics.instance.entriesByCategory('projection').length, 1);
+    final json = entries.firstWhere((e) => e.category == 'sync').toJson();
+    expect(json['category'], 'sync');
+    expect(DiagnosticsEntry.fromJson(json).category, 'sync');
+    expect(Diagnostics.instance.exportText(), contains('[sync]'));
+  });
 }

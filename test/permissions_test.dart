@@ -1,0 +1,161 @@
+// 1.1.6 Task 8 — team + permissions tests (TDD red first).
+// Role names are fixed: owner, admin, sales-manager, customer-replies.
+// Legacy 'manager' maps to 'sales-manager'. Picks override role
+// defaults; no picks -> role default ONLY for the two named existing
+// accounts (owner + mhamed); every other account is default-deny.
+import 'package:flutter_test/flutter_test.dart';
+import 'package:storeadmin/core/permissions.dart';
+
+Map<String, dynamic> profile({
+  String role = 'sales-manager',
+  String email = 'member@example.com',
+  Map<String, bool>? pages,
+  Map<String, bool>? actions,
+}) {
+  return {
+    'role': role,
+    'email': email,
+    if (pages != null) 'permissions': {'pages': pages, 'actions': actions ?? {}},
+  };
+}
+
+void main() {
+  group('normalizeRole', () {
+    test('legacy manager becomes sales-manager', () {
+      expect(normalizeRole('manager'), 'sales-manager');
+    });
+    test('known roles pass through', () {
+      expect(normalizeRole('owner'), 'owner');
+      expect(normalizeRole('admin'), 'admin');
+      expect(normalizeRole('sales-manager'), 'sales-manager');
+      expect(normalizeRole('customer-replies'), 'customer-replies');
+    });
+    test('unknown role falls back to least privilege', () {
+      expect(normalizeRole('superuser'), 'customer-replies');
+      expect(normalizeRole(null), 'customer-replies');
+    });
+  });
+
+  group('role defaults', () {
+    test('owner and admin see every page and action', () {
+      for (final role in ['owner', 'admin']) {
+        expect(roleDefaultPages(role).length, canonicalPageIds.length);
+        expect(canViewPage(profile(role: role), 'team'), isTrue);
+        expect(canDoAction(profile(role: role), 'cost.edit'), isTrue);
+      }
+    });
+
+    test('sales-manager default pages exclude team, settings, activity log', () {
+      final pages = roleDefaultPages('sales-manager');
+      expect(pages, containsAll(['dashboard', 'orders', 'inventory', 'sales', 'customers']));
+      expect(pages, isNot(contains('team')));
+      expect(pages, isNot(contains('settings')));
+      expect(pages, isNot(contains('activitylog')));
+    });
+
+    test('sales-manager can change order status and edit products, sees cost', () {
+      // Role defaults apply on the named-account path (mhamed);
+      // a non-named account with no picks is default-deny.
+      final p = profile(role: 'sales-manager', email: 'ma46701564@gmail.com');
+      expect(canDoAction(p, 'orders.changeStatus'), isTrue);
+      expect(canDoAction(p, 'products.edit'), isTrue);
+      expect(canViewCost(p), isTrue);
+      expect(canDoAction(profile(role: 'sales-manager'), 'orders.changeStatus'), isFalse);
+    });
+
+    test('customer-replies sees orders/customers/incomplete/feedback only, no cost', () {
+      // Picks written by the team form (pre-checked to the role
+      // default) carry the role default for a new member.
+      final p = profile(
+        role: 'customer-replies',
+        pages: {for (final pg in roleDefaultPages('customer-replies')) pg: true},
+        actions: {for (final a in roleDefaultActions('customer-replies')) a: true},
+      );
+      final pages = resolvePages(p);
+      expect(pages, containsAll(['orders', 'customers', 'incomplete', 'feedback']));
+      expect(pages, isNot(contains('inventory')));
+      expect(pages, isNot(contains('team')));
+      expect(canViewCost(p), isFalse);
+      expect(canDoAction(p, 'orders.changeStatus'), isFalse);
+      expect(canDoAction(p, 'orders.addNote'), isTrue);
+    });
+
+    test('owner-only quota view', () {
+      expect(canViewQuota(profile(role: 'owner')), isTrue);
+      expect(canViewQuota(profile(role: 'admin')), isFalse);
+      expect(canViewQuota(profile(role: 'sales-manager')), isFalse);
+    });
+  });
+
+  group('picks override role defaults', () {
+    test('an explicit pick beats the default', () {
+      final p = profile(
+        role: 'sales-manager',
+        pages: {'team': true, 'orders': false},
+        actions: {'orders.changeStatus': false},
+      );
+      expect(canViewPage(p, 'team'), isTrue);
+      expect(canViewPage(p, 'orders'), isFalse);
+      expect(canDoAction(p, 'orders.changeStatus'), isFalse);
+    });
+
+    test('no picks + named existing account -> role default applies', () {
+      final owner = profile(role: 'owner', email: 'ma4670156@gmail.com');
+      expect(canViewPage(owner, 'team'), isTrue);
+      final mhamed = profile(role: 'sales-manager', email: 'ma46701564@gmail.com');
+      expect(canViewPage(mhamed, 'orders'), isTrue);
+      expect(canViewPage(mhamed, 'team'), isFalse);
+    });
+
+    test('no picks + any other account -> default-deny', () {
+      final p = profile(role: 'sales-manager', email: 'new@example.com');
+      expect(canViewPage(p, 'orders'), isFalse);
+      expect(canViewPage(p, 'dashboard'), isFalse);
+      expect(canDoAction(p, 'orders.view'), isFalse);
+    });
+  });
+
+  group('Android tab mapping', () {
+    test('canonical mapping covers all 9 tabs', () {
+      expect(androidTabForPage('dashboard'), 0);
+      expect(androidTabForPage('inventory'), 1);
+      expect(androidTabForPage('website-categories'), 2);
+      expect(androidTabForPage('orders'), 3);
+      expect(androidTabForPage('templates'), 4);
+      expect(androidTabForPage('feedback'), 5);
+      expect(androidTabForPage('team'), 6);
+      expect(androidTabForPage('incomplete'), 7);
+      expect(androidTabForPage('settings'), 8);
+      expect(androidTabForPage('sales'), isNull);
+      expect(androidTabForPage('activitylog'), isNull);
+    });
+
+    test('visible tabs follow page visibility', () {
+      final p = profile(role: 'customer-replies', email: 'ma4670156@gmail.com');
+      // customer-replies default (named account path is owner-only;
+      // use picks to pin the role default here).
+      final withPicks = profile(
+        role: 'customer-replies',
+        pages: {for (final pg in roleDefaultPages('customer-replies')) pg: true},
+      );
+      final visible = visibleAndroidTabs(withPicks);
+      expect(visible, [3, 5, 7]); // orders, feedback, incomplete (tab order)
+      expect(visibleAndroidTabs(p), isEmpty); // default-deny, no picks
+    });
+
+    test('first permitted tab is the revocation landing page', () {
+      final withPicks = profile(
+        role: 'customer-replies',
+        pages: {for (final pg in roleDefaultPages('customer-replies')) pg: true},
+      );
+      expect(firstPermittedAndroidTab(withPicks), 3);
+      expect(firstPermittedAndroidTab(profile(role: 'owner')), 0);
+    });
+  });
+
+  group('forbidden action', () {
+    test('message is the exact Arabic string', () {
+      expect(forbiddenMessage, 'دي مش من صلاحياتك');
+    });
+  });
+}

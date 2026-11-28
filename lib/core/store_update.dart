@@ -435,3 +435,71 @@ class StoreUpdateService {
   @visibleForTesting
   http.Client get clientForTest => _client;
 }
+
+// ---- 1.1.6: minimum admin app version (storeSettings) ----
+//
+// `minAdminAppVersion` is a semver string in storeSettings. At
+// sign-in the app blocks below it with the Arabic message; offline
+// or unreadable settings allow sign-in from cache with a stale
+// warning. Owner bypass: none — the owner updates like everyone.
+// (The per-template bundle integer in templates_service.dart is a
+// different field and keeps its name.)
+
+/// Minimum admin app version for 1.1.6.
+const String minAdminAppVersion = '1.1.6';
+
+/// Exact block message shown when the installed version is below
+/// [minAdminAppVersion].
+const String minVersionBlockMessage =
+    'يوجد إصدار جديد من البرنامج — حدّث للمتابعة';
+
+/// Semver compare, ignoring build metadata (`1.1.6+8` == `1.1.6`).
+/// Returns negative when [a] < [b], 0 when equal, positive when [a]
+/// > [b]. Missing parts default to zero.
+int compareSemver(String a, String b) {
+  List<int> parts(String v) {
+    final core = v.split('+').first;
+    return core.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+  }
+
+  final pa = parts(a);
+  final pb = parts(b);
+  final len = pa.length > pb.length ? pa.length : pb.length;
+  for (var i = 0; i < len; i++) {
+    final x = i < pa.length ? pa[i] : 0;
+    final y = i < pb.length ? pb[i] : 0;
+    if (x != y) return x.compareTo(y);
+  }
+  return 0;
+}
+
+/// True when [current] is below [minimum].
+bool isVersionBelowMinimum(String current, String minimum) =>
+    compareSemver(current, minimum) < 0;
+
+/// Sign-in decision for the min-version check.
+enum MinVersionDecision {
+  /// Version is fine (or no minimum is set).
+  allow,
+
+  /// Settings unreadable/offline: allow from cache with a stale
+  /// warning; block only when the value is readable and below.
+  allowStale,
+
+  /// Readable minimum and the version is below it: refuse sign-in.
+  block,
+}
+
+/// Pure decision: block only when [minimum] is readable and the
+/// current version is below it.
+MinVersionDecision decideMinVersionSignIn({
+  required String currentVersion,
+  required String? minimum,
+}) {
+  if (minimum == null || minimum.trim().isEmpty) {
+    return MinVersionDecision.allowStale;
+  }
+  return isVersionBelowMinimum(currentVersion, minimum.trim())
+      ? MinVersionDecision.block
+      : MinVersionDecision.allow;
+}

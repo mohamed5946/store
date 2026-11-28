@@ -4,12 +4,19 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/customers.dart';
 import '../core/diagnostics.dart';
 import '../core/identifier.dart';
+import '../core/permissions.dart';
+import '../core/projection.dart';
+import '../core/store_update.dart';
+import '../core/sync_cache.dart';
 import '../firebase_options.dart';
 import 'cloudinary.dart';
 
@@ -132,9 +139,169 @@ class Backend {
       await Firebase.initializeApp(options: StoreFirebaseOptions.options);
       initialized = true;
       Diagnostics.instance.log('Firebase initialized (store-3384c)');
+      await loadCacheSnapshot();
     } catch (e) {
       initError = e.toString();
       Diagnostics.instance.log('Firebase init failed: $e');
+    }
+  }
+
+  // ---- 1.1.6: unified cache + manual sync ----
+
+  /// Last synced snapshot (local file). Empty on first launch — the
+  /// app serves an empty state with a stale badge, never a crash.
+  final ValueNotifier<StoreCacheSnapshot> syncSnapshot =
+      ValueNotifier<StoreCacheSnapshot>(emptyCacheSnapshot());
+
+  /// Unified feed built from the snapshot (manual sales are local;
+  /// website orders come from the cached snapshot). Rebuilt on
+  /// launch and on every successful sync.
+  Map<String, dynamic> get unifiedFeed => buildUnifiedFeed(
+        manualSales: const [],
+        orders: syncSnapshot.value.collections['orders'] ?? const [],
+      );
+
+  final QuotaStore quotaStore = QuotaStore();
+
+  /// Loads the snapshot file (best-effort: a missing or corrupt
+  /// file is an empty cache, never a startup failure).
+  Future<void> loadCacheSnapshot() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      syncSnapshot.value = await StoreCacheFile.readFrom(dir);
+    } catch (e) {
+      Diagnostics.instance.log(
+        'Cache load failed, starting empty: $e',
+        category: 'sync',
+      );
+      syncSnapshot.value = emptyCacheSnapshot();
+    }
+  }
+
+  Future<void> _saveCacheSnapshot(StoreCacheSnapshot snapshot) async {
+    syncSnapshot.value = snapshot;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      await StoreCacheFile.writeTo(dir, snapshot);
+    } catch (e) {
+      Diagnostics.instance.log(
+        'Cache save failed: $e',
+        category: 'sync',
+      );
+    }
+  }
+
+  /// Adds an entry to the outbox (order-status changes and role
+  /// edits only — manual sales stay local-only in 1.1.6, D2) and
+  /// persists the snapshot. The entry is pushed on the next sync.
+  Future<void> queueOutboxEntry(OutboxEntry entry) async {
+    final next = syncSnapshot.value.copyWith(
+      outbox: [...syncSnapshot.value.outbox, entry],
+    );
+    await _saveCacheSnapshot(next);
+    Diagnostics.instance.log(
+      'Outbox queued: ${entry.kind} ${entry.collection}/${entry.docId}',
+      category: 'sync',
+    );
+  }
+
+  /// Manual sync: push outbox -> paged pull -> rebuild projection ->
+  /// update lastSyncAt. Returns the result; the caller shows the
+  /// stale badge / backlog from [syncSnapshot].
+  Future<SyncResult> syncNow() async {
+    _requireInit();
+    final service = StoreSyncService(
+      remote: _FirestoreSyncRemote(this),
+      quota: quotaStore,
+    );
+    final result = await service.sync(syncSnapshot.value);
+    await _saveCacheSnapshot(result.snapshot);
+    if (result.success) {
+      Diagnostics.instance.log(
+        'Sync done: ${result.readsUsed} reads, ${result.pushedCount} pushed, '
+        '${result.snapshot.collections['orders']!.length} orders cached',
+        category: 'sync',
+      );
+    } else {
+      Diagnostics.instance.log(
+        'Sync failed: ${result.error ?? 'unknown reason'}',
+        category: 'sync',
+      );
+    }
+    return result;
+  }
+
+  /// Today's counted reads/writes (this device only) for the owner
+  /// quota view.
+  Future<({int reads, int writes, String dateKey})> quotaToday() =>
+      quotaStore.today();
+
+  /// Storage estimate for the owner quota view: JSON bytes of the
+  /// cached snapshot. Labelled an estimate in the UI.
+  int storageEstimateBytes() =>
+      estimateSnapshotBytes(syncSnapshot.value.toJson());
+
+  // ---- 1.1.6: admin profile cache + min app version ----
+
+  /// The signed-in user's admins doc, cached after sign-in and
+  /// re-read on every sync press (and on app focus, once the shell
+  /// hooks it). UI gating reads this, never Firestore directly.
+  final ValueNotifier<Map<String, dynamic>?> cachedAdminProfile =
+      ValueNotifier<Map<String, dynamic>?>(null);
+
+  /// Re-reads the admins doc and refreshes the cache. A revoked
+  /// permission takes effect at the next call.
+  Future<Map<String, dynamic>?> refreshAdminProfile() async {
+    final profile = await currentAdminProfile();
+    cachedAdminProfile.value = profile;
+    if (profile != null) {
+      Diagnostics.instance.log(
+        'Admin profile refreshed: role ${profile['role']}',
+        category: 'auth',
+      );
+    }
+    return profile;
+  }
+
+  /// minAdminAppVersion check at sign-in. Blocks below the readable
+  /// minimum (signs out first); offline/unreadable settings allow
+  /// sign-in from cache with a stale warning.
+  Future<void> checkMinVersionAtSignIn() async {
+    String? minimum;
+    try {
+      final snap =
+          await db.collection('storeSettings').doc('settings').get();
+      await quotaStore.recordReads(1);
+      minimum = snap.data()?['minAdminAppVersion'] as String?;
+    } catch (e) {
+      Diagnostics.instance.log(
+        'minAdminAppVersion unreadable ($e) — sign-in allowed from cache',
+        category: 'auth',
+      );
+      return;
+    }
+    final info = await PackageInfo.fromPlatform();
+    final decision = decideMinVersionSignIn(
+      currentVersion: info.version,
+      minimum: minimum,
+    );
+    switch (decision) {
+      case MinVersionDecision.block:
+        await auth.signOut();
+        cachedAdminProfile.value = null;
+        Diagnostics.instance.log(
+          'Sign-in blocked: app ${info.version} below min $minimum',
+          category: 'auth',
+        );
+        throw BackendException(minVersionBlockMessage);
+      case MinVersionDecision.allowStale:
+        Diagnostics.instance.log(
+          'minAdminAppVersion not set — sign-in allowed with a stale warning',
+          category: 'auth',
+        );
+        break;
+      case MinVersionDecision.allow:
+        break;
     }
   }
 
@@ -323,19 +490,22 @@ class Backend {
 
   Future<String?> currentUserRole() async {
     final profile = await currentAdminProfile();
-    return profile?['role'] as String?;
+    final role = profile?['role'] as String?;
+    return role == null ? null : normalizeRole(role);
   }
 
   /// Client-side permission check (the UI hides what the user may not
   /// do; the FUNCTIONS re-check it server-side — the UI is not
-  /// security). Admins always pass.
+  /// security). Owner/admin always pass. Legacy flat `permissions`
+  /// (v1.4 list/map) still honoured when the doc has no 1.1.6 picks.
   Future<bool> hasPermission(String permission) async {
-    final profile = await currentAdminProfile();
+    final profile =
+        cachedAdminProfile.value ?? await currentAdminProfile();
     if (profile == null) return false;
-    if (profile['role'] == 'admin') return true;
+    if (canDoAction(profile, permission)) return true;
     final permissions = profile['permissions'];
-    if (permissions is Map) return permissions[permission] == true;
     if (permissions is List) return permissions.contains(permission);
+    if (permissions is Map) return permissions[permission] == true;
     return false;
   }
 
@@ -785,6 +955,8 @@ class Backend {
       }
       final cred = await auth.signInWithEmailAndPassword(email: email, password: password);
       Diagnostics.instance.log('Signed in as $email');
+      await checkMinVersionAtSignIn();
+      await refreshAdminProfile();
       return cred;
     } on BackendException {
       rethrow;
@@ -918,7 +1090,7 @@ class Backend {
       final uid = userCred.user!.uid;
       final adminDoc = await db.collection('admins').doc(uid).get();
       final role = adminDoc.data()?['role'] as String?;
-      if (role != 'admin') {
+      if (role == null) {
         await auth.signOut();
         try {
           await GoogleSignIn.instance.disconnect();
@@ -926,7 +1098,10 @@ class Backend {
         Diagnostics.instance.log('Google sign-in rejected: not an admin');
         throw BackendException('هذا الحساب ليس حساب أدمن');
       }
-      Diagnostics.instance.log('Google sign-in accepted as admin');
+      Diagnostics.instance.log(
+          'Google sign-in accepted as ${normalizeRole(role)}');
+      await checkMinVersionAtSignIn();
+      await refreshAdminProfile();
       return userCred;
     } on BackendException {
       rethrow;
@@ -3389,5 +3564,79 @@ class Backend {
       operation: 'create',
     );
     return products.length;
+  }
+}
+
+/// 1.1.6: the Firestore side of [StoreSyncService]. Orders pull by
+/// watermark (updatedAt after lastSyncAt, full 90-day window when
+/// the watermark is missing); the small collections pull whole, in
+/// document-id pages. Every pulled document counts as one read.
+class _FirestoreSyncRemote implements SyncRemote {
+  _FirestoreSyncRemote(this._backend);
+  final Backend _backend;
+
+  FirebaseFirestore get _db => _backend.db;
+
+  @override
+  Future<void> pushOutboxEntry(OutboxEntry entry) async {
+    if (entry.kind == 'order_status') {
+      await _backend.auditedWrite(
+        writes: {'orders/${entry.docId}': entry.fields},
+        sensitive: {'orders/${entry.docId}': entry.fields},
+        operation: 'order_status',
+      );
+      return;
+    }
+    if (entry.kind == 'role_edit') {
+      await _db.collection('admins').doc(entry.docId).set(
+            entry.fields,
+            SetOptions(merge: true),
+          );
+      return;
+    }
+    throw SyncException('unknown outbox kind: ${entry.kind}');
+  }
+
+  @override
+  Future<SyncPage> pullCollection(
+    String name, {
+    DateTime? updatedAfter,
+    int pageSize = storeSyncPageSize,
+    Object? cursor,
+  }) async {
+    try {
+      Query<Map<String, dynamic>> query;
+      if (name == 'orders') {
+        final watermark = updatedAfter ??
+            DateTime.now().subtract(
+                const Duration(days: storeHistoryDays));
+        query = _db
+            .collection('orders')
+            .where('updatedAt',
+                isGreaterThan: Timestamp.fromDate(watermark))
+            .orderBy('updatedAt')
+            .limit(pageSize);
+      } else {
+        query = _db
+            .collection(name)
+            .orderBy(FieldPath.documentId)
+            .limit(pageSize);
+      }
+      if (cursor is DocumentSnapshot<Map<String, dynamic>>) {
+        query = query.startAfterDocument(cursor);
+      }
+      final snap = await query.get();
+      // Reads are counted once, by StoreSyncService from
+      // page.readsUsed — never here as well.
+      return SyncPage(
+        docs: snap.docs.map((d) => {'id': d.id, ...d.data()}).toList(),
+        nextCursor: snap.docs.length == pageSize
+            ? snap.docs.last
+            : null,
+        readsUsed: snap.docs.length,
+      );
+    } on FirebaseException catch (e) {
+      throw SyncException('pull $name failed: ${e.code} ${e.message}');
+    }
   }
 }
