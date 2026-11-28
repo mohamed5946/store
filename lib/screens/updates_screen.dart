@@ -174,10 +174,13 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                             style: TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),
-                        Switch(
+                        // 1.1.6 standing rule: every on/off control is a
+                        // checkbox, never a toggle — state always visible.
+                        Checkbox(
                           key: const ValueKey('updates-auto-check-switch'),
                           value: _autoCheck,
-                          onChanged: _onAutoCheckChanged,
+                          onChanged: (v) =>
+                              _onAutoCheckChanged(v ?? false),
                         ),
                       ],
                     ),
