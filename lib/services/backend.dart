@@ -2646,7 +2646,9 @@ class Backend {
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> teamStream() =>
-      db.collection('admins').snapshots();
+      _teamStreamCache ??= db.collection('admins').snapshots().asBroadcastStream();
+
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _teamStreamCache;
 
   /// Removes a team member from the team list (v1.1.2). Deletes the
   /// member's admins doc and, best-effort, their phone lookup. NEVER
@@ -2702,21 +2704,40 @@ class Backend {
   // removal list. Gating them would hide the visits / avg-time /
   // abandoned KPIs behind an explicit action — an owner UX decision
   // (the subscription site is the dashboard screen, not this file).
-  Stream<QuerySnapshot<Map<String, dynamic>>> sessionsStream() => db
-      .collection('analytics')
-      .doc('sessions')
-      .collection('items')
-      .orderBy('startedAt', descending: true)
-      .limit(100)
-      .snapshots();
+  //
+  // M4 (1.1.6 fix round): they are now PRICED, not just live. Each
+  // stream is capped at 100 docs and memoized as ONE broadcast
+  // subscription shared by every dashboard section (the KPI grid
+  // and the funnel/abandoned sections used to subscribe separately,
+  // paying up to 400 reads per dashboard open). Worst case per open
+  // is now 200 reads — see `storeAnalyticsReadsPerDashboardOpen`
+  // (lib/core/sync_cache.dart), counted in the ceiling proof. The
+  // KPI grid still waits on the sessions stream before rendering
+  // (admin_dashboard_tab.dart) — accepted: the visits KPIs have no
+  // cached fallback, and hiding them behind a tap would lose the
+  // headline screen's purpose.
+  Stream<QuerySnapshot<Map<String, dynamic>>> sessionsStream() =>
+      _sessionsStreamCache ??= db
+          .collection('analytics')
+          .doc('sessions')
+          .collection('items')
+          .orderBy('startedAt', descending: true)
+          .limit(100)
+          .snapshots()
+          .asBroadcastStream();
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> attemptsStream() => db
-      .collection('analytics')
-      .doc('attempts')
-      .collection('items')
-      .orderBy('startedAt', descending: true)
-      .limit(100)
-      .snapshots();
+  Stream<QuerySnapshot<Map<String, dynamic>>> attemptsStream() =>
+      _attemptsStreamCache ??= db
+          .collection('analytics')
+          .doc('attempts')
+          .collection('items')
+          .orderBy('startedAt', descending: true)
+          .limit(100)
+          .snapshots()
+          .asBroadcastStream();
+
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _sessionsStreamCache;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _attemptsStreamCache;
 
   // ---- Incomplete orders + journey tracking (2026-11-27) ----
   //

@@ -33,6 +33,16 @@ const int storePerSyncReadBudget = 5000;
 /// Daily guardrail: past this many counted reads, serve cache.
 const int storeDailyReadGuardrail = 40000;
 
+/// Analytics listeners price (M4, 1.1.6 fix round): the dashboard's
+/// `sessions` + `attempts` listeners STAY live by design (their data
+/// is not in the cache schema) — but they are now priced. Each is
+/// capped at 100 docs and shared as one broadcast subscription
+/// (Backend memoizes the stream), so the worst case per dashboard
+/// open is 100 + 100 = 200 reads, not 400 (the KPI grid and the
+/// funnel/abandoned sections used to subscribe separately). Counted
+/// in the ceiling proof (briefs/review/1.1.6/ceiling_proof_1.1.6.md).
+const int storeAnalyticsReadsPerDashboardOpen = 200;
+
 /// Spark daily limits (shown in the owner quota view).
 const int storeDailyReadLimit = 50000;
 const int storeDailyWriteLimit = 20000;

@@ -113,6 +113,13 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
   // trigger lives in the orders list load. Best-effort, logged.
   Timer? _sweepTimer;
 
+  // N6 (1.1.6 fix round): the live `admins` listener while signed
+  // in — a revocation takes effect mid-session, not only at next
+  // focus/sync. The stream is the shared broadcast subscription in
+  // Backend (same one the Team tab uses), so this costs no extra
+  // reads; each change triggers one profile re-read (1 read).
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _adminsSub;
+
   @override
   void initState() {
     super.initState();
@@ -124,10 +131,15 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     );
     unawaited(_refreshNewDraftsCount());
     unawaited(_refreshProfileAndApply());
+    _adminsSub = Backend.instance.teamStream().listen(
+      (_) => unawaited(_refreshProfileAndApply()),
+      onError: (_) {},
+    );
   }
 
   @override
   void dispose() {
+    _adminsSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _sweepTimer?.cancel();
     super.dispose();

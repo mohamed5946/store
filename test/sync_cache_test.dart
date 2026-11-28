@@ -204,6 +204,16 @@ void main() {
       expect(quota.guardrailHit(39999), isFalse);
       expect(quota.guardrailHit(40001), isTrue);
     });
+
+    test('analytics listeners are priced (M4): 200 reads per dashboard open', () {
+      // Sessions (limit 100) + attempts (limit 100), each shared as
+      // one broadcast subscription — the ceiling proof multiplies
+      // this by dashboard opens per day, so a change here must
+      // update the proof too.
+      expect(storeAnalyticsReadsPerDashboardOpen, 200);
+      expect(storeAnalyticsReadsPerDashboardOpen,
+          lessThan(storeDailyReadGuardrail));
+    });
   });
 
   group('StoreSyncService', () {
