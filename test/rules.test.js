@@ -15,11 +15,17 @@
  *     "node --test test/rules.test.js"
  *
  * (from the repo root, with firestore.rules in place). The emulator
- * loads firestore.rules automatically. CI wiring for this job is NOT
- * in build.yml, so run it on a machine with the emulator before
- * deploying the rules. Rules are verified by code review + these
- * emulator tests, NOT by a live run — say so plainly if the emulator
- * could not run.
+ * loads firestore.rules automatically. CI wiring: the gate is
+ * .github/workflows/rules-emulator.yml ("Firestore Rules Emulator
+ * Tests", job rules-tests) — it runs on push to main / pull_request
+ * touching firestore.rules, test/rules.test.js, test/templates/** or
+ * the workflow file, or manually via workflow_dispatch. It deploys
+ * NOTHING. Do NOT deploy the rules until this job is green: on this
+ * VM the emulator is unreachable (ECONNREFUSED 127.0.0.1:8080 — Java
+ * loopback TCP is blocked here), so the suite can only be verified
+ * in CI or on a machine with a working emulator. Rules are verified
+ * by code review + these emulator tests, NOT by a live run — say so
+ * plainly if the emulator could not run.
  *
  * The function-side audit tests (T14: one entry per order, no second
  * entry on an idempotent retry, no customer PII) live in
