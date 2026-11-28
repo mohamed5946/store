@@ -2902,6 +2902,31 @@ test('1.1.6: a customer-replies member may add a note but may not change status'
   assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cancel-bad'))).data().status, 'new');
 });
 
+test('1.1.6: a customer-replies member may not create an audit entry for another actor', async () => {
+  const db = repliesDb();
+  opCounter += 1;
+  const opId = `op-test-${opCounter}`;
+  // Actor is the admin's uid, but the caller is the replies member:
+  // the audit entry must be the caller's own, so this create fails
+  // even though the shape is otherwise valid.
+  await assertFails(setDoc(doc(db, 'audit', opId), {
+    operationId: opId,
+    actor: ADMIN_UID,
+    actorName: 'Test Admin',
+    timestamp: serverTimestamp(),
+    collection: 'orders',
+    docId: 'order-cancel-bad',
+    operation: 'update',
+    changedFields: ['notes'],
+    oldValues: {},
+    newValues: {},
+    docIds: { 'orders/order-cancel-bad': ['notes'] },
+    newValuesByDoc: { 'orders/order-cancel-bad': {} },
+    documents: [],
+    source: 'test',
+  }));
+});
+
 test('1.1.6: a sales-manager may change status but may not change the total', async () => {
   const db = managerDb();
   await assertSucceeds(auditedSet(db, MANAGER_UID, {

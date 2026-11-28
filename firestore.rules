@@ -1442,6 +1442,21 @@ service cloud.firestore {
         && request.resource.data.get('docIds', null) is map
         && request.resource.data.get('docIds', null).size() > 0
         && request.resource.data.get('newValuesByDoc', null) is map)
+        // 1.1.6 fix (B1 #117): the customer-replies role may create
+        // audit entries for its OWN operations only (same shape
+        // checks as the admin branch — actor must be the caller).
+        // Without this, the orders notes-only branch, which demands
+        // hasAudit(...), could never succeed for this role. The
+        // entry alone authorizes nothing: every write rule still
+        // checks the actor's own role, and hasAudit() requires
+        // entry.actor == request.auth.uid.
+        || (isCustomerReplies()
+        && request.resource.data.get('actor', null) == request.auth.uid
+        && request.resource.data.get('operationId', null) == operationId
+        && request.resource.data.get('timestamp', null) == request.time
+        && request.resource.data.get('docIds', null) is map
+        && request.resource.data.get('docIds', null).size() > 0
+        && request.resource.data.get('newValuesByDoc', null) is map)
         || auditAnonOk(operationId);
       allow update, delete: if false;
     }
