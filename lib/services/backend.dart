@@ -17,14 +17,30 @@ import '../core/permissions.dart';
 import '../core/projection.dart';
 import '../core/store_update.dart';
 import '../core/sync_cache.dart';
+import '../core/team_member.dart';
 import '../firebase_options.dart';
 import 'cloudinary.dart';
+
+// 1.1.6 contracts, re-exported so the admin shell (whose tabs are
+// part files and cannot import on their own) can use them through
+// its existing backend import.
+export '../core/permissions.dart';
+export '../core/projection.dart';
+export '../core/sync_cache.dart';
+export '../core/team_member.dart';
 
 class BackendException implements Exception {
   BackendException(this.message);
   final String message;
   @override
   String toString() => message;
+}
+
+/// The Auth account was created but the admins/{uid} role write
+/// failed. The Auth user is kept; [uid] is the retry handle.
+class MemberProfileWriteException extends BackendException {
+  MemberProfileWriteException(this.uid, super.message);
+  final String uid;
 }
 
 String _friendlyAuthError(FirebaseAuthException e) {
@@ -969,16 +985,28 @@ class Backend {
     }
   }
 
+  /// 1.1.6 (B1): writes the CHOSEN role — never `role: 'admin'`
+  /// unconditionally. No password is ever written to any document
+  /// (Auth holds it, and only Auth).
   Future<void> _writeAdminProfile({
     required String uid,
     required String email,
     required String phone,
+    String? name,
+    String role = 'sales-manager',
+    Map<String, bool>? pages,
+    Map<String, bool>? actions,
   }) async {
     final normalized = normalizeEgyptPhone(phone);
     await db.collection('admins').doc(uid).set({
-      'email': email,
-      'phone': phone,
-      'role': 'admin',
+      ...buildAdminProfile(
+        name: name,
+        email: email,
+        phone: phone,
+        role: role,
+        pages: pages,
+        actions: actions,
+      ),
       'createdAt': FieldValue.serverTimestamp(),
     });
     if (normalized != null) {
@@ -990,6 +1018,7 @@ class Backend {
   }
 
   /// First admin account (primary app, used right after the invite gate).
+  /// Role is 'admin' here; the owner role is seeded manually (D5).
   Future<UserCredential> createFirstAdmin({
     required String email,
     required String phone,
@@ -998,7 +1027,8 @@ class Backend {
     _requireInit();
     try {
       final cred = await auth.createUserWithEmailAndPassword(email: email, password: password);
-      await _writeAdminProfile(uid: cred.user!.uid, email: email, phone: phone);
+      await _writeAdminProfile(
+          uid: cred.user!.uid, email: email, phone: phone, role: 'admin');
       Diagnostics.instance.log('First admin created: $email');
       return cred;
     } on FirebaseAuthException catch (e) {
@@ -1009,12 +1039,25 @@ class Backend {
 
   /// Team member account via a SECONDARY FirebaseApp, so the signed-in
   /// admin is never signed out by creating a member account.
-  Future<void> createMemberAccount({
+  /// Writes the CHOSEN role (B1) and returns the new Auth UID.
+  /// Failure modes: signed out mid-flow -> refused before any write;
+  /// email already in Auth -> FirebaseAuthException (the caller runs
+  /// the attach flow); profile write fails after Auth creation -> the
+  /// Auth user is kept and [MemberProfileWriteException] carries the
+  /// UID for a retry.
+  Future<String> createMemberAccount({
     required String email,
     required String phone,
     required String password,
+    String? name,
+    String role = 'sales-manager',
+    Map<String, bool>? pages,
+    Map<String, bool>? actions,
   }) async {
     _requireInit();
+    if (auth.currentUser == null) {
+      throw BackendException('سجل دخولك الأول قبل إضافة عضو');
+    }
     FirebaseApp? secondary;
     try {
       secondary = await Firebase.initializeApp(
@@ -1026,16 +1069,156 @@ class Backend {
         email: email,
         password: password,
       );
-      await _writeAdminProfile(uid: cred.user!.uid, email: email, phone: phone);
-      Diagnostics.instance.log('Team member created: $email');
+      final uid = cred.user!.uid;
+      try {
+        await _writeAdminProfile(
+          uid: uid,
+          email: email,
+          phone: phone,
+          name: name,
+          role: role,
+          pages: pages,
+          actions: actions,
+        );
+      } on FirebaseException catch (e) {
+        Diagnostics.instance.log(
+          'Create member profile failed ($uid): ${e.code} ${e.message}',
+          category: 'permission',
+        );
+        throw MemberProfileWriteException(
+          uid,
+          'تم إنشاء حساب الدخول لكن تعذر حفظ الدور — أعد المحاولة',
+        );
+      }
+      await quotaStore.recordWrites(2);
+      Diagnostics.instance.log(
+        'Team member created: $email (role ${normalizeRole(role)})',
+        category: 'permission',
+      );
+      return uid;
+    } on MemberProfileWriteException {
+      rethrow;
     } on FirebaseAuthException catch (e) {
-      Diagnostics.instance.log('Create member failed: ${e.code}');
+      Diagnostics.instance.log(
+        'Create member failed: ${e.code}',
+        category: 'permission',
+      );
       throw BackendException(_friendlyAuthError(e));
     } finally {
       if (secondary != null) {
         await secondary.delete();
       }
     }
+  }
+
+  /// Finds a team member by email (1 read). Used by the attach flow
+  /// when the email already has an Auth account.
+  Future<({String uid, Map<String, dynamic> data})?> findAdminByEmail(
+    String email,
+  ) async {
+    _requireInit();
+    final snap = await db
+        .collection('admins')
+        .where('email', isEqualTo: email.trim())
+        .limit(1)
+        .get();
+    await quotaStore.recordReads(snap.docs.length);
+    if (snap.docs.isEmpty) return null;
+    final doc = snap.docs.first;
+    return (uid: doc.id, data: doc.data());
+  }
+
+  /// Changes a member's role and page/action picks (owner/admin
+  /// only). The change is logged (actor, target, before -> after).
+  /// A failed write is queued to the outbox for the next sync
+  /// instead of being lost.
+  Future<void> updateMemberPermissions({
+    required String uid,
+    required String role,
+    Map<String, bool>? pages,
+    Map<String, bool>? actions,
+    String? name,
+  }) async {
+    _requireInit();
+    final me = cachedAdminProfile.value ?? await currentAdminProfile();
+    final myRole = normalizeRole(me?['role'] as String?);
+    if (myRole != 'owner' && myRole != 'admin') {
+      throw BackendException(forbiddenMessage);
+    }
+    final beforeSnap = await db.collection('admins').doc(uid).get();
+    final before = beforeSnap.data() ?? {};
+    final fields = buildAdminProfile(
+      name: name ?? (before['name'] as String?),
+      email: (before['email'] ?? '') as String,
+      phone: (before['phone'] ?? '') as String,
+      role: role,
+      pages: pages,
+      actions: actions,
+    );
+    try {
+      await db.collection('admins').doc(uid).set(
+            fields,
+            SetOptions(merge: true),
+          );
+      await quotaStore.recordWrites(1);
+    } on FirebaseException catch (e) {
+      await queueOutboxEntry(OutboxEntry(
+        id: 'role-$uid-${DateTime.now().millisecondsSinceEpoch}',
+        kind: 'role_edit',
+        collection: 'admins',
+        docId: uid,
+        fields: fields,
+        createdAt: DateTime.now(),
+      ));
+      Diagnostics.instance.log(
+        'Role edit queued for sync ($uid): ${e.code}',
+        category: 'permission',
+      );
+      throw BackendException(
+          'تعذر حفظ الصلاحيات دلوقتي — هتتحفظ مع المزامنة الجاية');
+    }
+    final actor = auth.currentUser?.uid ?? '';
+    for (final change in _permissionDiffs(before, fields)) {
+      Diagnostics.instance.log(
+        'Permission change: ${permissionChangeLogEntry(
+          actor: actor,
+          targetUid: uid,
+          targetEmail: (before['email'] ?? '') as String,
+          field: change.key,
+          before: change.before,
+          after: change.after,
+        )}',
+        category: 'permission',
+      );
+    }
+    await refreshAdminProfile();
+  }
+
+  List<({String key, Object? before, Object? after})> _permissionDiffs(
+    Map<String, dynamic> before,
+    Map<String, dynamic> after,
+  ) {
+    final diffs = <({String key, Object? before, Object? after})>[];
+    if (before['role'] != after['role']) {
+      diffs.add((key: 'role', before: before['role'], after: after['role']));
+    }
+    final beforePerms = (before['permissions'] as Map?) ?? {};
+    final afterPerms = (after['permissions'] as Map?) ?? {};
+    for (final section in ['pages', 'actions']) {
+      final b = (beforePerms[section] as Map?) ?? {};
+      final a = (afterPerms[section] as Map?) ?? {};
+      final keys = {...b.keys, ...a.keys};
+      for (final k in keys) {
+        if (b[k] != a[k]) {
+          diffs.add((
+            key: '$section.$k',
+            before: b[k] ?? false,
+            after: a[k] ?? false,
+          ));
+        }
+      }
+    }
+    return diffs;
   }
 
   Future<void> signOut() async {
@@ -2332,6 +2515,13 @@ class Backend {
     _requireInit();
     if (auth.currentUser?.uid == uid) {
       throw BackendException('مينفعش تشيل حسابك انت من الفريق');
+    }
+    final myRole = normalizeRole(
+      (cachedAdminProfile.value ?? await currentAdminProfile())?['role']
+          as String?,
+    );
+    if (myRole != 'owner' && myRole != 'admin') {
+      throw BackendException(forbiddenMessage);
     }
     final doc = await db.collection('admins').doc(uid).get();
     final phone = (doc.data()?['phone'] ?? '') as String;

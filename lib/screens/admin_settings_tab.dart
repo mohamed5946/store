@@ -347,6 +347,22 @@ class _SettingsTabState extends State<_SettingsTab> {
         ),
         const StaggeredItem(index: 16, child: _QuotaSettings()),
         const SizedBox(height: 16),
+        // 1.1.6: manual sync (button + lastSyncAt + stale badge +
+        // outbox backlog) and the owner-only quota view.
+        const StaggeredItem(
+          index: 17,
+          child: FlowSectionHeader(title: 'المزامنة اليدوية'),
+        ),
+        const StaggeredItem(index: 18, child: _SyncSection()),
+        const SizedBox(height: 16),
+        if (_role == 'owner') ...[
+          const StaggeredItem(
+            index: 19,
+            child: FlowSectionHeader(title: 'حسابي — حدود قاعدة البيانات'),
+          ),
+          const StaggeredItem(index: 20, child: _OwnerQuotaView()),
+          const SizedBox(height: 16),
+        ],
         const Divider(height: 32),
         StaggeredItem(
           index: 17,
@@ -397,12 +413,14 @@ class _SettingsTabState extends State<_SettingsTab> {
           builder: (context, entries, _) {
             if (entries.isEmpty) return const Text('مفيش أحداث لسه');
             final shown = entries.take(_diagnosticsShown).toList();
-            final remaining = entries.length - shown.length;
-            return Column(
+            final remaining = entries.length - shown.length;            return Column(
               children: [
                 ...shown.map((e) => Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: _FlowRow(title: Text(e.toString())),
+                      child: _FlowRow(
+                          title: Text(e.category == 'general'
+                              ? e.toString()
+                              : '[${e.category}] ${e.toString()}')),
                     )),
                 if (remaining > 0)
                   TextButton(
@@ -463,12 +481,14 @@ class _SettingsTabState extends State<_SettingsTab> {
             children: [
               const Text('الطلب عبر واتساب',
                   style: TextStyle(fontWeight: FontWeight.bold)),
-              SwitchListTile(
+              // 1.1.6 standing rule: every on/off control is a
+              // checkbox, never a toggle — state always visible.
+              CheckboxListTile(
                 title: const Text('تفعيل الطلب عبر واتساب'),
                 subtitle: const Text(
                     'بيظهر زر واتساب في خطوة المراجعة على الموقع'),
                 value: _whatsappEnabled,
-                onChanged: (v) => setState(() => _whatsappEnabled = v),
+                onChanged: (v) => setState(() => _whatsappEnabled = v ?? false),
               ),
               TextField(
                 controller: _whatsappNumber,
@@ -1591,12 +1611,15 @@ class _GovernoratesSettingsState extends State<_GovernoratesSettings> {
               ),
               const SizedBox(height: 8),
               for (final g in Backend.governorates27)
-                SwitchListTile(
+                // 1.1.6 standing rule: one checkbox per governorate
+                // (checked = deliver, unchecked = don't) — never a
+                // toggle, so the state is always visible.
+                CheckboxListTile(
                   dense: true,
                   title: Text(g['name']!),
                   value: draft[g['id']] ?? false,
                   onChanged: (v) =>
-                      setState(() => draft[g['id']!] = v),
+                      setState(() => draft[g['id']!] = v ?? false),
                 ),
               const SizedBox(height: 12),
               Row(
@@ -1883,6 +1906,203 @@ class _QuotaSettingsState extends State<_QuotaSettings> {
               ),
             );
           },
+        );
+      },
+    );
+  }
+}
+
+/// 1.1.6: manual sync section — sync button, lastSyncAt, stale
+/// badge, per-collection sync times, outbox backlog. The sync
+/// button is the only sync path: there is no second sync channel.
+class _SyncSection extends StatefulWidget {
+  const _SyncSection();
+
+  @override
+  State<_SyncSection> createState() => _SyncSectionState();
+}
+
+class _SyncSectionState extends State<_SyncSection> {
+  bool _syncing = false;
+
+  String _formatTime(DateTime? at) {
+    if (at == null) return 'لسه مفيش مزامنة';
+    final local = at.toLocal();
+    final h = local.hour.toString().padLeft(2, '0');
+    final m = local.minute.toString().padLeft(2, '0');
+    return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')} $h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
+        final stale = isSyncStale(snapshot.lastSyncAt,
+            lastSyncFailed: snapshot.lastSyncFailed);
+        final ordersCount = snapshot.collections['orders']?.length ?? 0;
+        return FlowCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'آخر مزامنة: ${_formatTime(snapshot.lastSyncAt)}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  if (stale)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: StoreGlass.of(context).danger,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Text('البيانات قديمة',
+                          style: TextStyle(color: Colors.white, fontSize: 12)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'طلبات محفوظة: $ordersCount • تغييرات مستنية المزامنة: ${snapshot.outbox.length}',
+                style: TextStyle(color: StoreGlass.of(context).textSecondary),
+              ),
+              if (snapshot.lastSyncFailed)
+                Text(
+                  'آخر مزامنة فشلت — البيانات المعروضة من النسخة المحفوظة.',
+                  style: TextStyle(color: StoreGlass.of(context).danger),
+                ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _syncing
+                    ? null
+                    : () async {
+                        setState(() => _syncing = true);
+                        try {
+                          final result =
+                              await Backend.instance.syncNow();
+                          await Backend.instance.refreshAdminProfile();
+                          if (context.mounted) {
+                            _snack(
+                              context,
+                              result.success
+                                  ? 'تمت المزامنة (${result.readsUsed} قراءة)'
+                                  : (result.error ??
+                                      'تعذرت المزامنة'),
+                              error: !result.success,
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            _snack(context, e.toString(), error: true);
+                          }
+                        } finally {
+                          if (mounted) setState(() => _syncing = false);
+                        }
+                      },
+                icon: const Icon(Icons.sync_outlined),
+                label: Text(_syncing ? 'جارٍ المزامنة…' : 'مزامنة دلوقتي'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 1.1.6: owner-only quota view (Settings -> My Account). Today's
+/// counted reads vs 50,000, writes vs 20,000, storage estimate vs
+/// 1 GiB — each with a fill bar. The numbers are this device's
+/// counted usage and an estimate: the exact project totals stay in
+/// the Firebase Console. No member account sees this section.
+class _OwnerQuotaView extends StatelessWidget {
+  const _OwnerQuotaView();
+
+  String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  Widget _quotaRow(
+    BuildContext context, {
+    required String label,
+    required num used,
+    required num limit,
+  }) {
+    final fraction =
+        limit <= 0 ? 0.0 : (used / limit).clamp(0.0, 1.0).toDouble();
+    final pct = (fraction * 100).toStringAsFixed(1);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label)),
+              CountUpText(
+                target: used,
+                format: (v) => v.toStringAsFixed(0),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Text('من $limit ($pct٪)'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          GrowBar(fraction: fraction),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<({int reads, int writes, String dateKey})>(
+      future: Backend.instance.quotaToday(),
+      builder: (context, snap) {
+        final reads = snap.data?.reads ?? 0;
+        final writes = snap.data?.writes ?? 0;
+        final stored = Backend.instance.storageEstimateBytes();
+        return FlowCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _quotaRow(context,
+                  label: 'قراءات اليوم',
+                  used: reads,
+                  limit: storeDailyReadLimit),
+              _quotaRow(context,
+                  label: 'كتابات اليوم',
+                  used: writes,
+                  limit: storeDailyWriteLimit),
+              Row(
+                children: [
+                  const Expanded(child: Text('التخزين المقدر')),
+                  Text(
+                    '${_formatBytes(stored)} من 1 GiB',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              GrowBar(
+                  fraction: stored / storeStorageLimitBytes),
+              const SizedBox(height: 12),
+              Text(
+                'عدادات هذا الجهاز (تقديرات) — الأرقام الدقيقة للمشروع في Firebase Console. '
+                'قراءات الموقع والأجهزة التانية مش محسوبة هنا.',
+                style: TextStyle(
+                    color: StoreGlass.of(context).textSecondary, fontSize: 12),
+              ),
+            ],
+          ),
         );
       },
     );
