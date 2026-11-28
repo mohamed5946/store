@@ -46,6 +46,14 @@ const RULES_PATH = path.join(__dirname, '..', 'firestore.rules');
 const ADMIN_UID = 'admin-uid';
 const MANAGER_UID = 'manager-uid';
 const MANAGER2_UID = 'manager2-uid';
+// 1.1.6 roles: owner (seeding step D5), customer-replies, the legacy
+// 'manager' role (migrated to 'sales-manager' — must be denied), and
+// two sales-managers, one with cost.view and one without.
+const OWNER_UID = 'owner-uid';
+const REPLIES_UID = 'replies-uid';
+const LEGACY_UID = 'legacy-uid';
+const SM_COST_UID = 'sm-cost-uid';
+const SM_NOCOST_UID = 'sm-nocost-uid';
 
 let testEnv;
 let opCounter = 0;
@@ -63,16 +71,36 @@ before(async () => {
   // one order, feedback records, the active-template pointer, plus
   // the no-functions fixtures: dedicated products/inventory for the
   // order-transaction tests (prod-1's price/stock mutate across the
-  // older tests, so the new tests own their own docs), and a manager
+  // older tests, so the new tests own their own docs), and a sales-manager
   // WITH orders_create_manual.
   await testEnv.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();
     await setDoc(doc(db, 'admins', ADMIN_UID), { role: 'admin', name: 'Admin' });
-    await setDoc(doc(db, 'admins', MANAGER_UID), { role: 'manager', name: 'Manager' });
+    // 1.1.6: the legacy 'manager' role is migrated to 'sales-manager'
+    // — the seeds carry the new name, and LEGACY_UID below keeps the
+    // old name to pin that it is denied everywhere.
+    await setDoc(doc(db, 'admins', MANAGER_UID), { role: 'sales-manager', name: 'Manager' });
     await setDoc(doc(db, 'admins', MANAGER2_UID), {
-      role: 'manager', name: 'Manager 2',
+      role: 'sales-manager', name: 'Manager 2',
       permissions: { orders_create_manual: true },
     });
+    await setDoc(doc(db, 'admins', OWNER_UID), { role: 'owner', name: 'Owner' });
+    await setDoc(doc(db, 'admins', REPLIES_UID), {
+      role: 'customer-replies', name: 'Replies',
+      permissions: { actions: { 'orders.addNote': true } },
+    });
+    await setDoc(doc(db, 'admins', LEGACY_UID), { role: 'manager', name: 'Legacy Manager' });
+    await setDoc(doc(db, 'admins', SM_COST_UID), {
+      role: 'sales-manager', name: 'Sales Manager (cost)',
+      permissions: { actions: { 'cost.view': true, 'products.edit': true } },
+    });
+    await setDoc(doc(db, 'admins', SM_NOCOST_UID), {
+      role: 'sales-manager', name: 'Sales Manager (no cost)',
+      permissions: { actions: { 'products.edit': true } },
+    });
+    // 1.1.6: productCosts — the read source for the cost column.
+    await setDoc(doc(db, 'productCosts', 'prod-1'), { costPrice: 300, updatedAt: serverTimestamp() });
+    await setDoc(doc(db, 'productCosts', 'prod-2'), { costPrice: 100, updatedAt: serverTimestamp() });
     await setDoc(doc(db, 'products', 'prod-1'), {
       name: 'سماعة بلوتوث', price: 500, categoryId: 'cat-1', inStock: true,
     });
@@ -169,6 +197,15 @@ before(async () => {
     });
     await setDoc(doc(db, 'inventory', 'prod-oos-1'), {
       productId: 'prod-oos-1', stock: 2, reserved: 0, minStock: 5, costPrice: 50,
+    });
+    // 1.1.6: the missing-cost product — its inventory doc carries NO
+    // costPrice, so an order for it must stamp unitCost 0 and count
+    // one missing cost instead of failing.
+    await setDoc(doc(db, 'products', 'prod-nocost'), {
+      name: 'منتج بلا تكلفة', price: 100, categoryId: 'cat-1', inStock: true,
+    });
+    await setDoc(doc(db, 'inventory', 'prod-nocost'), {
+      productId: 'prod-nocost', stock: 5, reserved: 0, minStock: 5,
     });
     await setDoc(doc(db, 'storeSettings', 'governorates'), {
       entries: [
@@ -275,7 +312,23 @@ after(async () => {
 function adminDb() { return testEnv.authenticatedContext(ADMIN_UID).firestore(); }
 function managerDb() { return testEnv.authenticatedContext(MANAGER_UID).firestore(); }
 function manager2Db() { return testEnv.authenticatedContext(MANAGER2_UID).firestore(); }
+function ownerDb() { return testEnv.authenticatedContext(OWNER_UID).firestore(); }
+function repliesDb() { return testEnv.authenticatedContext(REPLIES_UID).firestore(); }
+function legacyDb() { return testEnv.authenticatedContext(LEGACY_UID).firestore(); }
+function smCostDb() { return testEnv.authenticatedContext(SM_COST_UID).firestore(); }
+function smNoCostDb() { return testEnv.authenticatedContext(SM_NOCOST_UID).firestore(); }
 function anonDb() { return testEnv.unauthenticatedContext().firestore(); }
+
+/* 1.1.6: mirrors the storefront's unitCostForInventory (COST-STAMP
+ * block in storefront/app.js) — an integer costPrice stamps as-is,
+ * anything else stamps 0 and counts as missing. */
+function stampUnitCost(costPrice) {
+  return (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0)
+    ? Math.trunc(costPrice) : 0;
+}
+function isMissingCost(costPrice) {
+  return !(typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0);
+}
 
 /* Write one document + its audit entry in a single batch, the way the
  * app does it. `sensitive` carries the changed sensitive fields with
@@ -372,17 +425,23 @@ async function placeOrderTx(db, {
     const price = priceOverride != null ? priceOverride : product.price;
     const subtotal = price * qty;
     const total = totalOverride != null ? totalOverride : subtotal;
+    // 1.1.6: stamp unitCost from the inventory costPrice read in this
+    // transaction (missing cost -> 0 + missingCostCount, never a
+    // failure), mirroring storefront/app.js placeOrderTx.
+    const unitCost = stampUnitCost(inv.costPrice);
+    const missingCostCount = isMissingCost(inv.costPrice) ? 1 : 0;
     const now = serverTimestamp();
     const invWrite = {
       productId, stock: inv.stock, reserved: inv.reserved + qty,
-      minStock: inv.minStock, costPrice: inv.costPrice, updatedAt: now,
+      minStock: inv.minStock, costPrice: inv.costPrice != null ? inv.costPrice : 0, updatedAt: now,
     };
     if (stampOperationId) invWrite.operationId = auditId;
     tx.set(doc(db, 'inventory', productId), invWrite, { merge: true });
     tx.set(doc(db, 'orders', orderId), {
       id: orderId, clientOrderId: orderId,
       customerName: 'اختبار', customerPhone: '01012345678', customerAddress: 'القاهرة',
-      items: [{ productId, name: product.name, price, qty }],
+      items: [{ productId, name: product.name, price, qty, unitCost }],
+      missingCostCount,
       subtotal, total,
       status: 'new', paymentStatus: 'cod_pending', source,
       createdBy, shippingCompanyId: null, trackingNumber: null, notes: null,
@@ -431,7 +490,7 @@ async function placeOrderTx(db, {
  * order rule and not the audit. */
 async function rawOrderBatch(db, {
   orderId, productId, productName, price, qty, stock, reserved,
-  basePrice = undefined, omit = [], overrides = {}, auditOmit = [],
+  basePrice = undefined, unitCost = undefined, omit = [], overrides = {}, auditOmit = [],
   /* Incomplete orders (2026-11-27): skip the inventory reservation
    * + movement writes so a denial isolates the ORDER rule's own
    * per-line availability guard — with the reserve write present,
@@ -447,7 +506,7 @@ async function rawOrderBatch(db, {
   const auditId = `audit-${orderId}`;
   const now = serverTimestamp();
   const items = lines == null
-    ? [{ productId, name: productName, price, qty, ...(basePrice !== undefined ? { basePrice } : {}) }]
+    ? [{ productId, name: productName, price, qty, ...(basePrice !== undefined ? { basePrice } : {}), ...(unitCost !== undefined ? { unitCost } : {}) }]
     : lines.map((l) => ({ productId: l.productId, name: l.productName, price: l.price, qty: l.qty, ...(l.basePrice !== undefined ? { basePrice: l.basePrice } : {}) }));
   const subtotal = items.reduce((sum, it) => sum + it.price * it.qty, 0);
   const order = {
@@ -572,11 +631,13 @@ async function placePricingOrderTx(db, {
     for (const l of orderLines) {
       tx.set(doc(db, 'inventory', l.productId), {
         productId: l.productId, stock: l.inv.stock, reserved: l.inv.reserved + l.qty,
-        minStock: l.inv.minStock, costPrice: l.inv.costPrice, updatedAt: now,
+        minStock: l.inv.minStock, costPrice: l.inv.costPrice != null ? l.inv.costPrice : 0, updatedAt: now,
       }, { merge: true });
     }
     const items = orderLines.map((l) => {
-      const item = { productId: l.productId, name: l.name, price: l.price, qty: l.qty };
+      // 1.1.6: stamp unitCost from the inventory costPrice read in
+      // this transaction, mirroring storefront/app.js placeOrderTx.
+      const item = { productId: l.productId, name: l.name, price: l.price, qty: l.qty, unitCost: stampUnitCost(l.inv.costPrice) };
       if (l.basePrice !== undefined) item.basePrice = l.basePrice;
       return item;
     });
@@ -584,6 +645,7 @@ async function placePricingOrderTx(db, {
       id: orderId, clientOrderId: orderId,
       customerName: 'اختبار', customerPhone: '01012345678', customerAddress: 'القاهرة',
       items,
+      missingCostCount: orderLines.filter((l) => isMissingCost(l.inv.costPrice)).length,
       subtotal, total,
       status: 'new', paymentStatus: 'cod_pending', source,
       createdBy, shippingCompanyId: null, trackingNumber: null, notes: null,
@@ -843,7 +905,7 @@ test('No-functions: an authenticated manual order succeeds', async () => {
   assert.equal((await getDoc(doc(db, 'inventory', 'prod-5'))).data().reserved, 1);
 });
 
-test('No-functions: a manager WITHOUT orders_create_manual may not place a manual order', async () => {
+test('No-functions: a sales-manager WITHOUT orders_create_manual may not place a manual order', async () => {
   const db = managerDb();
   await assertFails(placeOrderTx(db, {
     orderId: 'order-nf-manual-no', productId: 'prod-5', qty: 1,
@@ -855,7 +917,7 @@ test('No-functions: a manager WITHOUT orders_create_manual may not place a manua
   assert.equal((await getDoc(doc(adminDb(), 'inventory', 'prod-5'))).data().reserved, 1);
 });
 
-test('No-functions: a manager WITH orders_create_manual may place a manual order', async () => {
+test('No-functions: a sales-manager WITH orders_create_manual may place a manual order', async () => {
   const db = manager2Db();
   await assertSucceeds(placeOrderTx(db, {
     orderId: 'order-nf-manual-2', productId: 'prod-5', qty: 1,
@@ -1231,7 +1293,7 @@ test('No-functions: feedback update is denied, admin delete with a delete-audit 
   assert.equal((await getDoc(doc(db, 'feedback', 'fb-1'))).exists(), false);
 });
 
-test('No-functions: a manager may not delete feedback', async () => {
+test('No-functions: a sales-manager may not delete feedback', async () => {
   const db = managerDb();
   await assertFails(deleteDoc(doc(db, 'feedback', 'fb-2')));
   assert.equal((await getDoc(doc(adminDb(), 'feedback', 'fb-2'))).exists(), true);
@@ -1239,7 +1301,7 @@ test('No-functions: a manager may not delete feedback', async () => {
 
 /* ---------- roles: manager vs admin ---------- */
 
-test('Phase 2: a manager may edit products and orders, but not settings', async () => {
+test('Phase 2: a sales-manager may edit products and orders, but not settings', async () => {
   const db = managerDb();
   await assertSucceeds(auditedSet(db, MANAGER_UID, {
     collection: 'products', docId: 'prod-1',
@@ -2614,4 +2676,192 @@ test('Templates (entry 20): orders reject a templateId field', async () => {
     overrides: { templateId: 'bazaar' },
   }));
   assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-tpl-reject'))).exists(), false);
+});
+
+/* ---------- 1.1.6: cost stamping + new roles + productCosts ---------- */
+/* These tests run LAST in file order: they use prod-7/prod-8 (stock 30,
+ * reserved 1 each after the 8-line test), prod-nocost (stock 5,
+ * reserved 0), prod-4 (stock 20, reserved 2), prod-5 (stock 20,
+ * reserved 4), order-1 (status 'accepted') and order-cancel-bad
+ * (status 'new'). */
+
+test('1.1.6: a storefront order stamps unitCost = costPrice on every line (old shape)', async () => {
+  const db = anonDb();
+  await assertSucceeds(placeOrderTx(db, {
+    orderId: 'order-116-stamp', productId: 'prod-7', qty: 2,
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-116-stamp'))).data();
+  assert.equal(order.items[0].unitCost, 50);
+  assert.equal(order.missingCostCount, 0);
+  assert.equal(order.total, 200);
+});
+
+test('1.1.6: a storefront order with a sale + fee stamps unitCost (new shape)', async () => {
+  const db = anonDb();
+  await assertSucceeds(placePricingOrderTx(db, {
+    orderId: 'order-116-stamp-new', lines: [{ productId: 'prod-8', qty: 1, basePrice: null }],
+    deliveryFee: 30,
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-116-stamp-new'))).data();
+  assert.equal(order.items[0].unitCost, 50);
+  assert.equal(order.missingCostCount, 0);
+  assert.equal(order.amountDue, 130);
+});
+
+test('1.1.6: a line with no costPrice stamps unitCost 0 + missingCostCount 1 (never fails)', async () => {
+  const db = anonDb();
+  await assertSucceeds(placeOrderTx(db, {
+    orderId: 'order-116-nocost', productId: 'prod-nocost', qty: 1,
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-116-nocost'))).data();
+  assert.equal(order.items[0].unitCost, 0);
+  assert.equal(order.missingCostCount, 1);
+  assert.equal(order.total, 100);
+});
+
+test('1.1.6: an order line with a negative unitCost is denied', async () => {
+  const db = anonDb();
+  await assertFails(rawOrderBatch(db, {
+    orderId: 'order-116-negcost', productId: 'prod-4', productName: 'جراب موبايل',
+    price: 300, qty: 1, stock: 20, reserved: 2, unitCost: -5,
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-116-negcost'))).exists(), false);
+});
+
+test('1.1.6: an order line with a fractional unitCost is denied', async () => {
+  const db = anonDb();
+  await assertFails(rawOrderBatch(db, {
+    orderId: 'order-116-fraccost', productId: 'prod-4', productName: 'جراب موبايل',
+    price: 300, qty: 1, stock: 20, reserved: 2, unitCost: 12.5,
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-116-fraccost'))).exists(), false);
+});
+
+test('1.1.6: productCosts reads need cost.view — owner/admin pass, others fail', async () => {
+  await assertSucceeds(getDoc(doc(ownerDb(), 'productCosts', 'prod-1')));
+  await assertSucceeds(getDoc(doc(adminDb(), 'productCosts', 'prod-1')));
+  await assertSucceeds(getDoc(doc(smCostDb(), 'productCosts', 'prod-1')));
+  await assertFails(getDoc(doc(smNoCostDb(), 'productCosts', 'prod-1')));
+  await assertFails(getDoc(doc(repliesDb(), 'productCosts', 'prod-1')));
+  await assertFails(getDoc(doc(legacyDb(), 'productCosts', 'prod-1')));
+  await assertFails(getDoc(doc(anonDb(), 'productCosts', 'prod-1')));
+  await assertSucceeds(getDocs(collection(adminDb(), 'productCosts')));
+  await assertFails(getDocs(collection(repliesDb(), 'productCosts')));
+});
+
+test('1.1.6: productCosts writes are owner/admin only, audited', async () => {
+  await assertSucceeds(auditedSet(adminDb(), ADMIN_UID, {
+    collection: 'productCosts', docId: 'prod-1',
+    data: { costPrice: 310 }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'productCosts', 'prod-1'))).data().costPrice, 310);
+  await assertFails(auditedSet(smCostDb(), SM_COST_UID, {
+    collection: 'productCosts', docId: 'prod-1',
+    data: { costPrice: 320 }, sensitive: {},
+  }));
+  await assertFails(setDoc(doc(anonDb(), 'productCosts', 'prod-1'), { costPrice: 1 }));
+  assert.equal((await getDoc(doc(adminDb(), 'productCosts', 'prod-1'))).data().costPrice, 310);
+});
+
+test('1.1.6: only the owner writes admins docs', async () => {
+  // The owner creates a member doc (Console-first flow: the Auth
+  // account already exists, the Team page writes admins/{uid}).
+  await assertSucceeds(auditedSet(ownerDb(), OWNER_UID, {
+    collection: 'admins', docId: 'member-new',
+    data: { role: 'sales-manager', name: 'New Member', email: 'new@test.com' }, sensitive: {},
+  }));
+  // An admin may NOT write another member's role/pages/actions.
+  await assertFails(auditedSet(adminDb(), ADMIN_UID, {
+    collection: 'admins', docId: 'member-new',
+    data: { role: 'admin' }, sensitive: {},
+  }));
+  // A member may NOT write their own role/pages/actions.
+  await assertFails(auditedSet(repliesDb(), REPLIES_UID, {
+    collection: 'admins', docId: REPLIES_UID,
+    data: { role: 'admin' }, sensitive: {},
+  }));
+  // Nobody may self-create an admins doc (bootstrap is the manual
+  // seeding step, under the pre-deploy rules).
+  await assertFails(setDoc(doc(anonDb(), 'admins', 'member-anon'), { role: 'admin' }));
+  // The owner may update the member doc.
+  await assertSucceeds(auditedSet(ownerDb(), OWNER_UID, {
+    collection: 'admins', docId: 'member-new',
+    data: { name: 'New Member Renamed' }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-new'))).data().name, 'New Member Renamed');
+  assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-new'))).data().role, 'sales-manager');
+});
+
+test('1.1.6: a legacy manager role is denied everywhere', async () => {
+  const db = legacyDb();
+  await assertFails(getDocs(collection(db, 'orders')));
+  await assertFails(getDoc(doc(db, 'orders', 'order-1')));
+  await assertFails(auditedSet(db, LEGACY_UID, {
+    collection: 'products', docId: 'prod-1',
+    data: { price: 550 }, sensitive: { price: 550 },
+  }));
+  await assertFails(placeOrderTx(db, {
+    orderId: 'order-116-legacy', productId: 'prod-5', qty: 1,
+    source: 'admin_manual', createdBy: LEGACY_UID,
+    actor: LEGACY_UID, actorName: 'Legacy', operation: 'manual_order_create',
+    movementSource: 'createManualOrder',
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-116-legacy'))).exists(), false);
+});
+
+test('1.1.6: an admin order update that changes the total is denied (status-only)', async () => {
+  const db = adminDb();
+  await assertFails(auditedSet(db, ADMIN_UID, {
+    collection: 'orders', docId: 'order-1',
+    data: { total: 9999 }, sensitive: { total: 9999 },
+  }));
+  assert.equal((await getDoc(doc(db, 'orders', 'order-1'))).data().total, 1000);
+  // Positive control: a paymentStatus-only change still passes.
+  await assertSucceeds(auditedSet(db, ADMIN_UID, {
+    collection: 'orders', docId: 'order-1',
+    data: { paymentStatus: 'cod_paid' }, sensitive: { paymentStatus: 'cod_paid' },
+  }));
+  assert.equal((await getDoc(doc(db, 'orders', 'order-1'))).data().paymentStatus, 'cod_paid');
+});
+
+test('1.1.6: a customer-replies member may add a note but may not change status', async () => {
+  const db = repliesDb();
+  await assertSucceeds(auditedSet(db, REPLIES_UID, {
+    collection: 'orders', docId: 'order-cancel-bad',
+    data: { notes: 'العميل طلب التأجيل لبكره' }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cancel-bad'))).data().notes, 'العميل طلب التأجيل لبكره');
+  await assertFails(auditedSet(db, REPLIES_UID, {
+    collection: 'orders', docId: 'order-cancel-bad',
+    data: { status: 'accepted' }, sensitive: { status: 'accepted' },
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cancel-bad'))).data().status, 'new');
+});
+
+test('1.1.6: a sales-manager may change status but may not change the total', async () => {
+  const db = managerDb();
+  await assertSucceeds(auditedSet(db, MANAGER_UID, {
+    collection: 'orders', docId: 'order-cancel-bad',
+    data: { status: 'accepted' }, sensitive: { status: 'accepted' },
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cancel-bad'))).data().status, 'accepted');
+  await assertFails(auditedSet(db, MANAGER_UID, {
+    collection: 'orders', docId: 'order-cancel-bad',
+    data: { total: 5 }, sensitive: { total: 5 },
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cancel-bad'))).data().total, 1000);
+});
+
+test('1.1.6: an owner may place a manual order', async () => {
+  const db = ownerDb();
+  await assertSucceeds(placeOrderTx(db, {
+    orderId: 'order-116-owner-manual', productId: 'prod-5', qty: 1,
+    source: 'admin_manual', createdBy: OWNER_UID,
+    actor: OWNER_UID, actorName: 'Owner', operation: 'manual_order_create',
+    movementSource: 'createManualOrder',
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-116-owner-manual'))).data();
+  assert.equal(order.source, 'admin_manual');
+  assert.equal(order.createdBy, OWNER_UID);
+  assert.equal(order.items[0].unitCost, 150);
 });

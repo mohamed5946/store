@@ -100,7 +100,7 @@
 //     + 1 fee get
 //     → caps 8 lines (8 + 1 + 1 = 10). The client cap is 7 lines,
 //     so no real storefront order is affected.
-//   manual (authenticated admin/manager): N product gets + 1 audit
+//   manual (authenticated owner/admin/sales-manager): N product gets + 1 audit
 //     getAfter + 1 admins get, NO fee get — the fee
 //     is client-asserted on the manual path (decision D2 keeps the
 //     split) → caps 8 lines, so a 7-line manual
@@ -167,7 +167,7 @@
 // cross-check (productsInStockOk) is DROPPED — with both checks a
 // 10-line stock-moving transaction costs 2N+1 > 20. The
 // inventory-rule cross-check (inventoryInStockOk) is KEPT for
-// authenticated admin/manager writes, and SKIPPED for anonymous
+// authenticated owner/admin/sales-manager writes, and SKIPPED for anonymous
 // writes (correction 2026-11-26): the anonymous order transaction
 // reserves stock without updating products.inStock in the same
 // transaction, so the check would deny reserving the last item
@@ -178,14 +178,48 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    /* 1.1.6: owner + admin. (The owner role is seeded manually, D5,
+     * before the owner-only admins rule below deploys.) */
     function isAdmin() {
       return request.auth != null
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['owner', 'admin'];
     }
 
+    /* 1.1.6: owner + admin + sales-manager. The legacy 'manager' role
+     * is migrated to 'sales-manager' and is denied everywhere — a
+     * stored 'manager' matches no role list below. */
     function isAdminOrManager() {
       return request.auth != null
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'manager'];
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['owner', 'admin', 'sales-manager'];
+    }
+
+    /* 1.1.6: the owner role only (admins writes, after seeding). */
+    function isOwner() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    /* 1.1.6: the customer-replies role — may add an order note only
+     * (see the orders update rule). */
+    function isCustomerReplies() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'customer-replies';
+    }
+
+    /* 1.1.6: cost visibility (productCosts reads). Owner/admin always;
+     * any other role needs the stored `cost.view` action permission
+     * (permissions.actions['cost.view']). The get(admins/{uid}) costs
+     * 1 billed read per request. No picks stored means no cost.view —
+     * the app resolves role defaults for the two named existing
+     * accounts, so a member with no picks keeps app-level cost
+     * visibility only once the owner sets their picks (Team page). */
+    function hasCostView() {
+      let admin = request.auth == null ? null : get(/databases/$(database)/documents/admins/$(request.auth.uid));
+      let perms = admin == null ? null : admin.data.get('permissions', null);
+      let actions = perms == null ? null : perms.get('actions', null);
+      return admin != null
+        && (admin.data.get('role', null) in ['owner', 'admin']
+          || (actions != null && actions.get('cost.view', false) == true));
     }
 
     /* The audit entry as projected after this request, or null when the
@@ -293,6 +327,22 @@ service cloud.firestore {
         || (from == 'cancelled' && to == 'new');
     }
 
+    /* 1.1.6: an order update by owner/admin/sales-manager may change
+     * ONLY the status machine (status, paymentStatus, the lifecycle
+     * timestamps) plus the audit metadata (operationId, updatedAt).
+     * No total/price/items edits — a changed total or price is
+     * denied even with a valid audit entry covering it. */
+    function orderStatusFieldsOk() {
+      return changedUpdate().hasOnly(['status', 'paymentStatus', 'acceptedAt', 'deliveredAt', 'cancelledAt', 'cancelReason', 'operationId', 'updatedAt']);
+    }
+
+    /* 1.1.6: a customer-replies update may add a note only (plus the
+     * audit metadata). Anything else — above all a status change —
+     * is denied. */
+    function orderNotesOnlyOk() {
+      return changedUpdate().hasOnly(['notes', 'operationId', 'updatedAt']);
+    }
+
     /* ---- No-functions order helpers (contract §3) ---- */
 
     /* REMOVED by CUT-8 (checks reduction, 2026-11-27, owner-approved):
@@ -384,6 +434,27 @@ service cloud.firestore {
      * owner's manual review (it never enters amountDue). Kept in git
      * history; do not re-add without a design decision. */
 
+    /* 1.1.6: every order line may carry unitCost (stamped by
+     * placeOrderTx from inventory.costPrice); when present it must
+     * be an integer >= 0. Absent means a pre-stamp order (or a
+     * manual order) — allowed, and the projection flags it
+     * approximate. The check is unrolled (the rules cannot loop),
+     * like orderSubtotalOk above. Costs 0 extra reads. */
+    function orderLineUnitCostOkAt(i) {
+      let items = request.resource.data.items;
+      return items.size() <= i
+        || !('unitCost' in items[i])
+        || (items[i].unitCost is int && items[i].unitCost >= 0);
+    }
+
+    function orderUnitCostsOk() {
+      return orderLineUnitCostOkAt(0) && orderLineUnitCostOkAt(1)
+        && orderLineUnitCostOkAt(2) && orderLineUnitCostOkAt(3)
+        && orderLineUnitCostOkAt(4) && orderLineUnitCostOkAt(5)
+        && orderLineUnitCostOkAt(6) && orderLineUnitCostOkAt(7)
+        && orderLineUnitCostOkAt(8) && orderLineUnitCostOkAt(9);
+    }
+
     /* The full order shape (contract §3 + pricing Phase A dual-shape):
      * size-bounded keys (CUT-1, 2026-11-27 — the 33-key hasOnly list
      * is cut; the dual-shape size windows are the bound), field types
@@ -444,6 +515,7 @@ service cloud.firestore {
         && d.subtotal is number && d.subtotal >= 0
         && d.total is number && d.total >= 0
         && orderSubtotalOk()
+        && orderUnitCostsOk()
         && (!('saleSavings' in d) || (d.saleSavings is int && d.saleSavings >= 0))
         && (!('deliveryFee' in d) || (d.deliveryFee is int && d.deliveryFee >= 0))
         && (!('amountDue' in d) || (d.amountDue is int && d.amountDue >= 0))
@@ -471,14 +543,15 @@ service cloud.firestore {
      * The client computes the fee exactly for honest orders. Kept in
      * git history; do not re-add without a design decision. */
 
-    /* Manual orders: admin, or manager with orders_create_manual.
-     * (1 get, cached with the role checks in the same request.) */
+    /* Manual orders: owner/admin, or sales-manager with
+     * orders_create_manual. (1 get, cached with the role checks in
+     * the same request.) The legacy 'manager' role is not listed. */
     function manualOrderAllowed() {
       let admin = get(/databases/$(database)/documents/admins/$(request.auth.uid));
       let perms = admin == null ? null : admin.data.get('permissions', null);
       return admin != null
-        && (admin.data.get('role', null) == 'admin'
-          || (admin.data.get('role', null) == 'manager'
+        && (admin.data.get('role', null) in ['owner', 'admin']
+          || (admin.data.get('role', null) == 'sales-manager'
             && perms != null
             && perms.get('orders_create_manual', false) == true));
     }
@@ -1182,17 +1255,24 @@ service cloud.firestore {
       allow get: if isAdminOrManager()
         || (request.auth == null && resource == null);
       allow list: if isAdminOrManager();
-      allow update: if isAdminOrManager()
-        && orderTransitionOk()
-        && (!('status' in request.resource.data)
-          || request.resource.data.status in ['new', 'accepted', 'preparing', 'ready', 'in_transit', 'delivered', 'cancelled', 'expired'])
-        && (!('paymentStatus' in request.resource.data)
-          || request.resource.data.paymentStatus in ['cod_pending', 'cod_paid', 'cod_refused', 'cod_failed'])
-        && hasAudit(request.resource.data.get('operationId', null), 'orders', doc, changedUpdate());
+      // 1.1.6: status changes only for owner/admin/sales-manager
+      // (no total/price edits); the customer-replies role may add a
+      // note only. Both branches still need the audit entry.
+      allow update: if (isAdminOrManager()
+          && orderTransitionOk()
+          && orderStatusFieldsOk()
+          && (!('status' in request.resource.data)
+            || request.resource.data.status in ['new', 'accepted', 'preparing', 'ready', 'in_transit', 'delivered', 'cancelled', 'expired'])
+          && (!('paymentStatus' in request.resource.data)
+            || request.resource.data.paymentStatus in ['cod_pending', 'cod_paid', 'cod_refused', 'cod_failed'])
+          && hasAudit(request.resource.data.get('operationId', null), 'orders', doc, changedUpdate()))
+        || (isCustomerReplies()
+          && orderNotesOnlyOk()
+          && hasAudit(request.resource.data.get('operationId', null), 'orders', doc, changedUpdate()));
       allow delete: if isAdmin() && hasDeleteAudit('orders', doc);
     }
 
-    // ---- Inventory: admin/manager audited writes, plus the
+    // ---- Inventory: owner/admin/sales-manager audited writes, plus the
     // unaudited pure-reservation write of the order transaction
     // (checked first — an authenticated manual-order reservation
     // must not pay the admin branch's inventoryInStockOk getAfter,
@@ -1219,6 +1299,29 @@ service cloud.firestore {
       allow delete: if isAdminOrManager() && hasDeleteAudit('inventory', doc);
     }
 
+    // ---- productCosts (1.1.6): cost lives in its own document so
+    // the rules can deny it to a role without cost.view — rules
+    // cannot hide a field inside a document. Read: owner/admin +
+    // any role with the stored cost.view action (hasCostView, 1
+    // billed admins get per request). Write: owner/admin only,
+    // through the product create/edit flow (the same batched write
+    // that updates inventory.costPrice), audited like every admin
+    // write. Precedence: inventory.costPrice is the transactional
+    // source for stamping; on disagreement it wins and the
+    // disagreement is logged. Populated at deploy by the one-time
+    // backfill (scripts/backfill-product-costs.js, NOT run here). ----
+    match /productCosts/{productId} {
+      allow get, list: if hasCostView();
+      allow create: if isAdmin()
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0
+        && hasAudit(request.resource.data.get('operationId', null), 'productCosts', productId, changedCreate());
+      allow update: if isAdmin()
+        && (!('costPrice' in request.resource.data)
+          || (request.resource.data.costPrice is number && request.resource.data.costPrice >= 0))
+        && hasAudit(request.resource.data.get('operationId', null), 'productCosts', productId, changedUpdate());
+      allow delete: if isAdmin() && hasDeleteAudit('productCosts', productId);
+    }
+
     // ---- Stock movements: append-only. Admin writes (cancel /
     // deliver / expire) keep the existing admin-only path; the
     // anonymous branch is the exact reserve shape of the order
@@ -1241,7 +1344,7 @@ service cloud.firestore {
 
     // ---- Template registry (Phase 3 v1 + bundle model, 2026-11-27):
     // anonymous get of an ACTIVE registry doc is allowed (the live
-    // shell + preview resolution read it); a draft is admin/manager
+    // shell + preview resolution read it); a draft is owner/admin/sales-manager
     // only, never a list. (Widened from the old pointer-scoped read —
     // the old rule allowed anonymous get only of the pointed-to doc;
     // entry 20 requires any active doc to be readable anonymously.)
@@ -1359,13 +1462,24 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---- Admin profiles: self-create (bootstrap) + admin manage.
-    // A manager reads their own doc (for the permission check). ----
+    // ---- Admin profiles (1.1.6): only the owner writes them, after
+    // the manual seeding step (D5) — the owner, signed in as the
+    // current admin, writes role 'owner' to admins/{owner-uid} under
+    // the pre-deploy rules and reads it back BEFORE this rule
+    // deploys. No member may write their own role, pages, or
+    // actions — not even their own document. Get: a member reads
+    // only their own document; the owner/admin read all (Team page).
+    // List: owner/admin (the team list). Delete: owner only, no
+    // audit entry required (removeTeamMember writes none today).
+    // Page hiding alone is not access control: the Team page states
+    // this plainly — page permissions hide pages inside the app;
+    // they do not block data access for old app versions. ----
     match /admins/{uid} {
-      allow create: if request.auth != null && request.auth.uid == uid;
+      allow create: if isOwner();
       allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
-      allow update, delete: if isAdmin();
+      allow update: if isOwner();
+      allow delete: if isOwner();
     }
 
     // ---- Phone lookups: get-only by anyone (phone sign-in
