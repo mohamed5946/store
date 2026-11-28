@@ -158,4 +158,28 @@ void main() {
       expect(forbiddenMessage, 'دي مش من صلاحياتك');
     });
   });
+
+  group('team write gates (7b/8b finding a: admins writes are owner-only)', () {
+    test('only the owner may edit team members or remove them', () {
+      expect(canEditTeamMembers(profile(role: 'owner')), isTrue);
+      expect(canEditTeamMembers(profile(role: 'admin')), isFalse);
+      expect(canEditTeamMembers(profile(role: 'sales-manager')), isFalse);
+      expect(canEditTeamMembers(profile(role: 'customer-replies')), isFalse);
+      expect(canEditTeamMembers(null), isFalse);
+    });
+  });
+
+  group('revocation landing (7b/8b shell wiring)', () {
+    test('a member with only orders sees no denied tab', () {
+      final p = profile(role: 'customer-replies', pages: {'orders': true});
+      expect(visibleAndroidTabs(p), [3]);
+      expect(firstPermittedAndroidTab(p), 3);
+    });
+
+    test('a member with nothing permitted lands on the dashboard fallback', () {
+      final p = profile(role: 'customer-replies', pages: {});
+      expect(visibleAndroidTabs(p), isEmpty);
+      expect(firstPermittedAndroidTab(p), 0);
+    });
+  });
 }

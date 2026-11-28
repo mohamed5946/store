@@ -61,66 +61,58 @@ class _DashboardKpis extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: Backend.instance.sessionsStream(),
-      builder: (context, sessionsSnap) {
-        if (sessionsSnap.connectionState == ConnectionState.waiting) {
-          return _loading();
-        }
-        if (sessionsSnap.hasError) return _streamError(sessionsSnap.error!);
+    // 7b/8b: orders + products come from the cached unified feed,
+    // never the removed live listeners. Sessions/categories/attempts
+    // keep their streams (not in the removal list).
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
+        final orders = Backend.instance.cachedOrdersNewestFirst;
+        final productsCount = Backend.instance.cachedProducts.length;
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: Backend.instance.ordersStream(),
-          builder: (context, ordersSnap) {
-            if (ordersSnap.connectionState == ConnectionState.waiting) {
+          stream: Backend.instance.sessionsStream(),
+          builder: (context, sessionsSnap) {
+            if (sessionsSnap.connectionState == ConnectionState.waiting) {
               return _loading();
             }
-            if (ordersSnap.hasError) return _streamError(ordersSnap.error!);
+            if (sessionsSnap.hasError) return _streamError(sessionsSnap.error!);
             return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: Backend.instance.productsStream(),
-              builder: (context, productsSnap) {
-                if (productsSnap.connectionState == ConnectionState.waiting) {
+              stream: Backend.instance.categoriesStream(),
+              builder: (context, categoriesSnap) {
+                if (categoriesSnap.connectionState ==
+                    ConnectionState.waiting) {
                   return _loading();
                 }
                 return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: Backend.instance.categoriesStream(),
-                  builder: (context, categoriesSnap) {
-                    if (categoriesSnap.connectionState ==
+                  stream: Backend.instance.attemptsStream(),
+                  builder: (context, attemptsSnap) {
+                    if (attemptsSnap.connectionState ==
                         ConnectionState.waiting) {
                       return _loading();
                     }
-                    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      stream: Backend.instance.attemptsStream(),
-                      builder: (context, attemptsSnap) {
-                        if (attemptsSnap.connectionState ==
-                            ConnectionState.waiting) {
-                          return _loading();
-                        }
-                        final sessions =
-                            (sessionsSnap.data?.docs ?? []).map((d) {
-                          final data = d.data();
-                          final startedAt = data['startedAt'];
-                          return <String, dynamic>{
-                            'durationMs': data['durationMs'] ?? 0,
-                            'startedAt': startedAt is Timestamp
-                                ? startedAt.toDate()
-                                : null,
-                            'steps': data['steps'] ?? [],
-                          };
-                        }).toList();
-                        final orders = (ordersSnap.data?.docs ?? [])
-                            .map((d) => d.data())
-                            .toList();
-                        final stats = computeDashboardStats(
-                          sessions: sessions,
-                          orders: orders,
-                          productsCount: productsSnap.data?.docs.length ?? 0,
-                          categoriesCount:
-                              categoriesSnap.data?.docs.length ?? 0,
-                          attempts: (attemptsSnap.data?.docs ?? [])
-                              .map((d) => d.data())
-                              .toList(),
-                          now: DateTime.now(),
-                        );
+                    final sessions =
+                        (sessionsSnap.data?.docs ?? []).map((d) {
+                      final data = d.data();
+                      final startedAt = data['startedAt'];
+                      return <String, dynamic>{
+                        'durationMs': data['durationMs'] ?? 0,
+                        'startedAt': startedAt is Timestamp
+                            ? startedAt.toDate()
+                            : null,
+                        'steps': data['steps'] ?? [],
+                      };
+                    }).toList();
+                    final stats = computeDashboardStats(
+                      sessions: sessions,
+                      orders: orders,
+                      productsCount: productsCount,
+                      categoriesCount:
+                          categoriesSnap.data?.docs.length ?? 0,
+                      attempts: (attemptsSnap.data?.docs ?? [])
+                          .map((d) => d.data())
+                          .toList(),
+                      now: DateTime.now(),
+                    );
                         return Column(
                           children: [
                             Row(
@@ -196,55 +188,38 @@ class _DashboardKpis extends StatelessWidget {
             );
           },
         );
-      },
-    );
   }
 }
 
 /// Low-stock flags (contract §8/§9): products where
-/// stock - reserved <= minStock (minStock default 5). Inventory is a
-/// one-shot read; products stay a live stream.
+/// stock - reserved <= minStock (minStock default 5). 7b/8b: products
+/// + inventory come from the cache, never a live read.
 class _LowStockSection extends StatelessWidget {
   const _LowStockSection();
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Map<String, Map<String, dynamic>>>(
-      future: Backend.instance.inventoryMap(),
-      builder: (context, invSnap) {
-        if (invSnap.connectionState == ConnectionState.waiting) {
-          return _loading();
-        }
-        if (invSnap.hasError) return _streamError(invSnap.error!);
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: Backend.instance.productsStream(),
-          builder: (context, snap) {
-            if (snap.connectionState == ConnectionState.waiting) {
-              return _loading();
-            }
-            if (snap.hasError) return _streamError(snap.error!);
-            final products = (snap.data?.docs ?? [])
-                .map((d) => {'id': d.id, ...d.data()})
-                .toList();
-            final low = lowStockProducts(
-              products: products,
-              inventory: invSnap.data ?? {},
-            );
-            if (low.isEmpty) return const Text('مفيش منتجات قربت تخلص');
-            return Column(
-              children: [
-                for (final p in low)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _FlowRow(
-                      title: Text((p['name'] ?? '') as String),
-                      subtitle: Text(
-                          'المتاح: ${p['available']} — الحد الأدنى: ${p['minStock']}'),
-                    ),
-                  ),
-              ],
-            );
-          },
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
+        final products = Backend.instance.cachedProducts;
+        final low = lowStockProducts(
+          products: products,
+          inventory: Backend.instance.cachedInventoryMap,
+        );
+        if (low.isEmpty) return const Text('مفيش منتجات قربت تخلص');
+        return Column(
+          children: [
+            for (final p in low)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _FlowRow(
+                  title: Text((p['name'] ?? '') as String),
+                  subtitle: Text(
+                      'المتاح: ${p['available']} — الحد الأدنى: ${p['minStock']}'),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -299,12 +274,13 @@ class _FunnelSection extends StatelessWidget {
 }
 
 /// Incomplete drafts + visits funnel card (2026-11-27). Drafts with
-/// a phone today and today's orders come from Firestore; visits come
-/// from GA4 ONLY — there is no invented Firestore visit count, and
-/// the card links out to the GA4 dashboard (selectable text — this
-/// app has no url_launcher dependency). It states plainly that
-/// visits are not recorded until Mohamed creates the GA4 property
-/// and pastes its measurement ID into the storefront config.
+/// a phone today come from Firestore; today's orders come from the
+/// cached orders (7b/8b); visits come from GA4 ONLY — there is no
+/// invented Firestore visit count, and the card links out to the GA4
+/// dashboard (selectable text — this app has no url_launcher
+/// dependency). It states plainly that visits are not recorded until
+/// Mohamed creates the GA4 property and pastes its measurement ID
+/// into the storefront config.
 class _DraftsFunnelCard extends StatelessWidget {
   const _DraftsFunnelCard();
 
@@ -313,11 +289,14 @@ class _DraftsFunnelCard extends StatelessWidget {
     return FutureBuilder<int>(
       future: Backend.instance.draftsWithPhoneTodayCount(),
       builder: (context, draftsSnap) {
-        return FutureBuilder<int>(
-          future: Backend.instance.ordersTodayCount(),
-          builder: (context, ordersSnap) {
+        // 7b/8b: today's orders come from the cached orders, never
+        // the removed one-shot orders read. Drafts keep their
+        // one-shot count (checkoutDrafts is not in the removal list).
+        return ValueListenableBuilder<StoreCacheSnapshot>(
+          valueListenable: Backend.instance.syncSnapshot,
+          builder: (context, snapshot, _) {
             final drafts = draftsSnap.data;
-            final orders = ordersSnap.data;
+            final orders = Backend.instance.cachedOrdersTodayCount();
             return FlowCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -334,7 +313,7 @@ class _DraftsFunnelCard extends StatelessWidget {
                     children: [
                       const Expanded(
                           child: Text('طلبات اليوم (غير الملغاة)')),
-                      Text(orders == null ? '…' : '$orders'),
+                      Text('$orders'),
                     ],
                   ),
                   const Divider(height: 24),
@@ -363,20 +342,20 @@ class _RecentOrders extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: Backend.instance.ordersStream(),
-      builder: (context, snap) {
-        if (snap.connectionState == ConnectionState.waiting) return _loading();
-        if (snap.hasError) return _streamError(snap.error!);
-        final docs = snap.data?.docs ?? [];
-        if (docs.isEmpty) return const Text('مفيش طلبات لسه');
-        final recent = docs.take(5).toList();
+    // 7b/8b: recent orders come from the cached orders, never the
+    // removed live orders listener.
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
+        final recent =
+            Backend.instance.cachedOrdersNewestFirst.take(5).toList();
+        if (recent.isEmpty) return const Text('مفيش طلبات لسه');
         return Column(
           children: [
             for (var i = 0; i < recent.length; i++)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: _RecentOrderRow(doc: recent[i]),
+                child: _RecentOrderRow(order: recent[i]),
               ),
           ],
         );
@@ -386,19 +365,19 @@ class _RecentOrders extends StatelessWidget {
 }
 
 class _RecentOrderRow extends StatelessWidget {
-  const _RecentOrderRow({required this.doc});
-  final QueryDocumentSnapshot<Map<String, dynamic>> doc;
+  const _RecentOrderRow({required this.order});
+  final Map<String, dynamic> order;
 
   @override
   Widget build(BuildContext context) {
-    final data = doc.data();
-    final status = (data['status'] ?? 'new') as String;
+    final status = (order['status'] ?? 'new') as String;
     return _FlowRow(
-      title: Text((data['customerName'] ?? '') as String),
+      title: Text((order['customerName'] ?? '') as String),
       subtitle: Text(
-          '${data['customerPhone'] ?? ''} — ${Backend.orderStatusLabels[status] ?? status}'),
-      trailing: Text('${((data['total'] ?? 0) as num).toStringAsFixed(0)} ج.م'),
-      onTap: () => _showOrderDetail(context, doc),
+          '${order['customerPhone'] ?? ''} — ${Backend.orderStatusLabels[status] ?? status}'),
+      trailing: Text('${((order['total'] ?? 0) as num).toStringAsFixed(0)} ج.م'),
+      onTap: () => _showOrderDetail(
+          context, (order['id'] ?? '') as String, order),
     );
   }
 }

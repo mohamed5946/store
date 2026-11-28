@@ -143,8 +143,15 @@ ProjectionOutcome storeOrderToSale(
       ),
     );
   }
+  // Missing-cost count (7b/8b finding b): the storefront stamps an
+  // order-level `missingCostCount` and writes `unitCost: 0` on the
+  // lines whose cost was missing. A `unitCost: 0` line is approximate
+  // ONLY when that count is > 0 — a genuinely zero-cost product
+  // (unitCost 0, count 0) is exact. Pre-stamp orders carry no count,
+  // so their missing lines are the ones with no `unitCost` at all.
+  final stampedMissing = (order['missingCostCount'] as num?)?.toInt() ?? 0;
+  var nullCostLines = 0;
   final lines = <Map<String, dynamic>>[];
-  var missingCostCount = 0;
   var productsTotal = 0.0;
   for (final rawLine in items) {
     final line = rawLine is Map
@@ -153,7 +160,7 @@ ProjectionOutcome storeOrderToSale(
     final price = ((line['price'] ?? 0) as num).toDouble();
     final qty = ((line['qty'] ?? 0) as num).toInt();
     final unitCost = (line['unitCost'] as num?)?.toDouble();
-    if (unitCost == null) missingCostCount++;
+    if (unitCost == null) nullCostLines++;
     productsTotal += price * qty;
     lines.add({
       'productId': line['productId'] ?? '',
@@ -163,6 +170,8 @@ ProjectionOutcome storeOrderToSale(
       'unitCost': unitCost ?? 0,
     });
   }
+  final missingCostCount =
+      stampedMissing > 0 ? stampedMissing : nullCostLines;
   final deliveryFee = ((order['deliveryFee'] ?? 0) as num).toDouble();
   final booked = isBookedStatus(status);
   final realised = isRealisedSale(status, paymentStatus);

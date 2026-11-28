@@ -18,12 +18,12 @@ class _ProductsTabState extends State<_ProductsTab> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: Backend.instance.productsStream(),
-      builder: (context, snap) {
-        if (snap.connectionState == ConnectionState.waiting) return _loading();
-        if (snap.hasError) return _streamError(snap.error!);
-        final docs = snap.data?.docs ?? [];
+    // 7b/8b: the products tab reads the cached products (unified
+    // feed), never the removed live products listener.
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
+        final docs = Backend.instance.cachedProducts;
         return Scaffold(
           floatingActionButton: FloatingActionButton(
             onPressed: () => _editProduct(context, null),
@@ -36,8 +36,8 @@ class _ProductsTabState extends State<_ProductsTab> {
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, StoreTokens.navPillClearance),
                     itemCount: docs.length,
                     itemBuilder: (context, i) {
-                      final p = ProductData.fromDoc(docs[i]);
-                      final featured = (docs[i].data()['featured'] ?? false) == true;
+                      final p = ProductData.fromMap(docs[i]);
+                      final featured = (docs[i]['featured'] ?? false) == true;
                       // Pricing: a live discount shows the saving and
                       // the staleness signal "خصم نشط منذ X يوم" (B5).
                       final onSale = Backend.isOnSale(

@@ -788,12 +788,13 @@ class _SettingsTabState extends State<_SettingsTab> {
           _loadHomepage(snap.data!.data());
         }
         if (snap.hasError) return _streamError(snap.error!);
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: Backend.instance.productsStream(),
-          builder: (context, productsSnap) {
-            final products = (productsSnap.data?.docs ?? [])
-                .map(ProductData.fromDoc)
-                .toList();
+        // 7b/8b: homepage product names come from the cached
+        // products, never the removed live products listener.
+        return ValueListenableBuilder<StoreCacheSnapshot>(
+          valueListenable: Backend.instance.syncSnapshot,
+          builder: (context, snapshot, _) {
+            final products =
+                Backend.instance.cachedProducts.map(ProductData.fromMap).toList();
             final byId = {for (final p in products) p.id: p};
             return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: Backend.instance.categoriesStream(),

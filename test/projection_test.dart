@@ -13,6 +13,7 @@ Map<String, dynamic> orderFixture({
   List<Map<String, dynamic>>? items,
   String phone = '01557887719',
   String name = 'محمد',
+  int? missingCostCount,
 }) {
   return {
     'clientOrderId': clientOrderId,
@@ -32,6 +33,7 @@ Map<String, dynamic> orderFixture({
     'paymentStatus': paymentStatus,
     'createdAt': '2026-11-28T10:00:00',
     'updatedAt': '2026-11-28T10:00:00',
+    if (missingCostCount != null) 'missingCostCount': missingCostCount,
   };
 }
 
@@ -134,6 +136,43 @@ void main() {
       expect(sale['isApproximate'], isTrue);
       expect(sale['missingCostCount'], 1);
       expect((sale['lines'] as List).first['unitCost'], 0);
+    });
+
+    test('stamped missing line (unitCost 0 + missingCostCount 1) is approximate', () {
+      final outcome = storeOrderToSale(
+        orderFixture(
+          missingCostCount: 1,
+          items: [
+            {'productId': 'p1', 'name': 'لمبة', 'price': 950, 'qty': 1, 'unitCost': 0},
+          ],
+        ),
+      );
+      final sale = outcome.sale!;
+      expect(sale['isApproximate'], isTrue);
+      expect(sale['missingCostCount'], 1);
+    });
+
+    test('genuine zero-cost line (unitCost 0, missingCostCount 0) is exact', () {
+      final outcome = storeOrderToSale(
+        orderFixture(
+          missingCostCount: 0,
+          items: [
+            {'productId': 'p1', 'name': 'هدية', 'price': 0, 'qty': 1, 'unitCost': 0},
+          ],
+        ),
+      );
+      final sale = outcome.sale!;
+      expect(sale['isApproximate'], isFalse);
+      expect(sale['missingCostCount'], 0);
+    });
+
+    test('unitCost 0 with no missingCostCount key is exact, not approximate', () {
+      final outcome = storeOrderToSale(orderFixture(items: [
+        {'productId': 'p1', 'name': 'هدية', 'price': 0, 'qty': 1, 'unitCost': 0},
+      ]));
+      final sale = outcome.sale!;
+      expect(sale['isApproximate'], isFalse);
+      expect(sale['missingCostCount'], 0);
     });
 
     test('re-projection of the same clientOrderId is a no-op and logged', () {

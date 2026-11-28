@@ -144,6 +144,33 @@ class OutboxEntry {
   }
 }
 
+/// Builds the outbox entry for one order-status change (7b/8b:
+/// status changes go through the outbox and push on sync, never as
+/// a direct write). [from] is the status at queue time — the push
+/// side re-validates it against the live order, so a status that
+/// moved meanwhile fails the entry instead of overwriting silently.
+/// Only plain JSON goes in [fields]: lifecycle stamps
+/// (acceptedAt / deliveredAt / cancelledAt) are added at push time.
+OutboxEntry buildOrderStatusOutboxEntry({
+  required String orderId,
+  required String from,
+  required String status,
+  String? reason,
+}) {
+  return OutboxEntry(
+    id: 'status-$orderId-${DateTime.now().millisecondsSinceEpoch}',
+    kind: 'order_status',
+    collection: 'orders',
+    docId: orderId,
+    fields: {
+      'status': status,
+      'from': from,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    },
+    createdAt: DateTime.now(),
+  );
+}
+
 /// Pure outbox transition after one push attempt. Success means the
 /// entry is done (caller removes it). Failure counts the attempt:
 /// retrying until the 3rd failure, then failed — kept in the queue

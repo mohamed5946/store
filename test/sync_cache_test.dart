@@ -53,6 +53,49 @@ Map<String, dynamic> orderDoc(String id, {String updatedAt = '2026-11-28T10:00:0
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('order-status outbox entry (7b/8b)', () {
+    test('a status change builds an order_status entry with from + reason', () {
+      final entry = buildOrderStatusOutboxEntry(
+        orderId: 'ord-1',
+        from: 'new',
+        status: 'accepted',
+        reason: 'confirmed by phone',
+      );
+      expect(entry.kind, 'order_status');
+      expect(entry.collection, 'orders');
+      expect(entry.docId, 'ord-1');
+      expect(entry.fields['status'], 'accepted');
+      expect(entry.fields['from'], 'new');
+      expect(entry.fields['reason'], 'confirmed by phone');
+      expect(entry.state, OutboxState.pending);
+      expect(entry.id, startsWith('status-ord-1-'));
+    });
+
+    test('reason is omitted when null', () {
+      final entry = buildOrderStatusOutboxEntry(
+        orderId: 'ord-1',
+        from: 'accepted',
+        status: 'preparing',
+      );
+      expect(entry.fields.containsKey('reason'), isFalse);
+    });
+
+    test('status entry round-trips through JSON', () {
+      final entry = buildOrderStatusOutboxEntry(
+        orderId: 'ord-1',
+        from: 'new',
+        status: 'cancelled',
+        reason: 'customer asked',
+      );
+      final back = OutboxEntry.fromJson(entry.toJson());
+      expect(back.kind, 'order_status');
+      expect(back.docId, 'ord-1');
+      expect(back.fields['status'], 'cancelled');
+      expect(back.fields['from'], 'new');
+      expect(back.fields['reason'], 'customer asked');
+    });
+  });
+
   group('outbox lifecycle', () {
     test('failed push retries 3 times, then stays failed with reason', () {
       var entry = OutboxEntry(

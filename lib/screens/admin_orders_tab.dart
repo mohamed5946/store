@@ -2,13 +2,14 @@ part of 'admin_shell.dart';
 
 // ---------------- Orders ----------------
 //
-// Phase 2: the list paginates (Backend.fetchOrdersPage, 20 per page)
-// instead of the fixed-limit stream; the detail dialog shows the
-// unified 8-state labels, offers only the LEGAL next states from the
-// current status (v1.4 Decision 23), and edits the notes + the COD
-// payment status. The manual-order screen opens from the header
-// button (createManualOrder — the §1 client transaction, the same
-// trusted path as placeOrder).
+// 7b/8b: the list paginates the CACHED orders in memory (20 per
+// page) — no live read outside a sync press. The detail dialog shows
+// the unified 8-state labels, offers only the LEGAL next states from
+// the current status (v1.4 Decision 23), and edits the notes + the
+// COD payment status. A status change goes through the outbox (push
+// on sync), not a direct write. The manual-order screen opens from
+// the header button (createManualOrder — the §1 client transaction,
+// the same trusted path as placeOrder).
 
 const Map<String, String> _paymentStatusLabels = {
   'cod_pending': 'بانتظار الدفع',
@@ -29,8 +30,7 @@ class _OrdersTab extends StatefulWidget {
 
 class _OrdersTabState extends State<_OrdersTab> {
   static const _pageSize = 20;
-  final List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs = [];
-  QueryDocumentSnapshot<Map<String, dynamic>>? _lastDoc;
+  final List<Map<String, dynamic>> _docs = [];
   bool _hasMore = false;
   bool _isLoading = true;
   bool _loadingMore = false;
@@ -91,16 +91,18 @@ class _OrdersTabState extends State<_OrdersTab> {
       setState(() => _loadingMore = true);
     }
     try {
-      final page = await Backend.instance.fetchOrdersPage(
-        startAfter: refresh ? null : _lastDoc,
-        pageSize: _pageSize,
-      );
+      // Cache-only (7b/8b): paginate the cached orders in memory.
+      // A sync press refreshes the cache; this list never reads
+      // Firestore itself.
+      final all = Backend.instance.cachedOrdersNewestFirst;
+      final page = refresh
+          ? all.take(_pageSize).toList()
+          : all.skip(_docs.length).take(_pageSize).toList();
       if (!mounted) return;
       setState(() {
         if (refresh) _docs.clear();
-        _docs.addAll(page.docs);
-        _lastDoc = page.lastDoc;
-        _hasMore = page.lastDoc != null;
+        _docs.addAll(page);
+        _hasMore = _docs.length < all.length;
         _isLoading = false;
         _loadingMore = false;
       });
@@ -231,7 +233,7 @@ class _OrdersTabState extends State<_OrdersTab> {
                           );
                         }
                         final d = _docs[i];
-                        final data = d.data();
+                        final data = d;
                         final status = (data['status'] ?? 'new') as String;
                         return StaggeredItem(
                           index: i,
@@ -247,7 +249,8 @@ class _OrdersTabState extends State<_OrdersTab> {
                               trailing: Text(
                                   '${(((data['amountDue'] ?? data['total']) ?? 0) as num).toStringAsFixed(0)} ج.م'),
                               onTap: () async {
-                                await _showOrderDetail(context, d);
+                                await _showOrderDetail(
+                                    context, (d['id'] ?? '') as String, d);
                                 if (mounted) _loadPage(refresh: true);
                               },
                             ),
@@ -265,11 +268,11 @@ class _OrdersTabState extends State<_OrdersTab> {
 
 /// Order detail dialog, shared by the Orders tab and the dashboard's
 /// recent-orders list. Staggered entrance on entry (v1.1.2).
-/// Takes a plain DocumentSnapshot so the Incomplete Orders tab can
-/// open an order fetched by id (moot badge).
+/// Takes a plain order map + doc id (7b/8b: everything comes from the
+/// cache) so the Incomplete Orders tab can open an order fetched by
+/// id (moot badge) by passing its id + data.
 Future<void> _showOrderDetail(
-    BuildContext context, DocumentSnapshot<Map<String, dynamic>> doc) async {
-  final data = doc.data() ?? {};
+    BuildContext context, String orderId, Map<String, dynamic> data) async {
   var status = (data['status'] ?? 'new') as String;
   var paymentStatus = (data['paymentStatus'] ?? 'cod_pending') as String;
   final notesCtrl = TextEditingController(text: (data['notes'] ?? '') as String);
@@ -388,17 +391,24 @@ Future<void> _showOrderDetail(
           FilledButton(
             onPressed: () async {
               try {
-                if (status != (data['status'] ?? '')) {
-                  await Backend.instance.setOrderStatus(doc.id, status);
+                // 7b/8b: the status change goes through the outbox
+                // (push on sync) — the list still shows the old
+                // status until the sync, so say so plainly.
+                final statusChanged = status != (data['status'] ?? '');
+                if (statusChanged) {
+                  await Backend.instance.setOrderStatus(orderId, status);
                 }
                 if (paymentStatus != (data['paymentStatus'] ?? 'cod_pending')) {
                   await Backend.instance
-                      .setOrderPaymentStatus(doc.id, paymentStatus);
+                      .setOrderPaymentStatus(orderId, paymentStatus);
                 }
                 if (notesCtrl.text.trim() != ((data['notes'] ?? '') as String).trim()) {
-                  await Backend.instance.setOrderNotes(doc.id, notesCtrl.text);
+                  await Backend.instance.setOrderNotes(orderId, notesCtrl.text);
                 }
                 if (c.mounted) Navigator.pop(c);
+                if (statusChanged && context.mounted) {
+                  _snack(context, 'اتسجل — تغيير الحالة هيتبعت مع المزامنة الجاية');
+                }
               } catch (e) {
                 if (c.mounted) _snack(c, e.toString(), error: true);
               }

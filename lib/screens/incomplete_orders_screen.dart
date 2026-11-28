@@ -272,7 +272,7 @@ Future<void> openMootOrder(BuildContext context, String orderId) async {
     _snack(context, 'الطلب مش موجود');
     return;
   }
-  await _showOrderDetail(context, snap);
+  await _showOrderDetail(context, snap.id, snap.data() ?? {});
 }
 
 /// Draft detail: contact data (both phones, governorate + detailed
@@ -697,68 +697,62 @@ class _DraftCartLines extends StatelessWidget {
         .whereType<Map<String, dynamic>>()
         .toList();
     if (lines.isEmpty) return const Text('السلة فاضية — مفيش منتجات');
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: Backend.instance.productsStream(),
-      builder: (context, prodSnap) {
+    // 7b/8b: product names + inventory come from the cache, never
+    // the removed live products listener / inventory read.
+    return ValueListenableBuilder<StoreCacheSnapshot>(
+      valueListenable: Backend.instance.syncSnapshot,
+      builder: (context, snapshot, _) {
         final names = <String, String>{};
-        for (final d in prodSnap.data?.docs ?? []) {
-          names[d.id] = (d.data()['name'] ?? d.id) as String;
+        for (final p in Backend.instance.cachedProducts) {
+          final id = (p['id'] ?? '') as String;
+          if (id.isNotEmpty) names[id] = (p['name'] ?? id) as String;
         }
-        return FutureBuilder<Map<String, Map<String, dynamic>>>(
-          future: Backend.instance.inventoryMap(),
-          builder: (context, invSnap) {
-            if (invSnap.connectionState == ConnectionState.waiting) {
-              return _loading();
-            }
-            if (invSnap.hasError) return _streamError(invSnap.error!);
-            final inv = invSnap.data ?? {};
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final line in lines)
-                  Builder(
-                    builder: (context) {
-                      final productId = (line['productId'] ?? '') as String;
-                      final qty = ((line['qty'] ?? 0) as num).toInt();
-                      final priceAtDraft =
-                          ((line['priceAtDraft'] ?? 0) as num).toInt();
-                      final stored =
-                          (line['availability'] ?? 'ok') as String;
-                      final invDoc = inv[productId];
-                      final available = invDoc == null
-                          ? null
-                          : (((invDoc['stock'] ?? 0) as num).toInt() -
-                              ((invDoc['reserved'] ?? 0) as num).toInt());
-                      final live = available == null
-                          ? stored
-                          : Backend.lineAvailability(
-                                  availableQty: available, qty: qty)
-                              .state;
-                      final oosNote = live == 'ok'
-                          ? null
-                          : live == 'out'
-                              ? 'المنتج خلص من المخزون'
-                              : 'المتاح من المنتج ده ${available ?? 0} بس — قلل الكمية';
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                                '${names[productId] ?? productId} × $qty = ${priceAtDraft * qty} ج.م'),
-                            if (oosNote != null)
-                              Text(oosNote,
-                                  style: TextStyle(
-                                      color:
-                                          StoreGlass.of(context).danger)),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-              ],
-            );
-          },
+        final inv = Backend.instance.cachedInventoryMap;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final line in lines)
+              Builder(
+                builder: (context) {
+                  final productId = (line['productId'] ?? '') as String;
+                  final qty = ((line['qty'] ?? 0) as num).toInt();
+                  final priceAtDraft =
+                      ((line['priceAtDraft'] ?? 0) as num).toInt();
+                  final stored =
+                      (line['availability'] ?? 'ok') as String;
+                  final invDoc = inv[productId];
+                  final available = invDoc == null
+                      ? null
+                      : (((invDoc['stock'] ?? 0) as num).toInt() -
+                          ((invDoc['reserved'] ?? 0) as num).toInt());
+                  final live = available == null
+                      ? stored
+                      : Backend.lineAvailability(
+                              availableQty: available, qty: qty)
+                          .state;
+                  final oosNote = live == 'ok'
+                      ? null
+                      : live == 'out'
+                          ? 'المنتج خلص من المخزون'
+                          : 'المتاح من المنتج ده ${available ?? 0} بس — قلل الكمية';
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                            '${names[productId] ?? productId} × $qty = ${priceAtDraft * qty} ج.م'),
+                        if (oosNote != null)
+                          Text(oosNote,
+                              style: TextStyle(
+                                  color:
+                                      StoreGlass.of(context).danger)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
         );
       },
     );
@@ -780,12 +774,13 @@ Future<void> _showJourneyDialog(BuildContext context, String sessionId) async {
     builder: (c) => AlertDialog(
       title: const Text('رحلة العميل في المتجر'),
       content: SingleChildScrollView(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: Backend.instance.productsStream(),
-          builder: (context, snap) {
+        child: ValueListenableBuilder<StoreCacheSnapshot>(
+          valueListenable: Backend.instance.syncSnapshot,
+          builder: (context, snapshot, _) {
             final names = <String, String>{};
-            for (final d in snap.data?.docs ?? []) {
-              names[d.id] = (d.data()['name'] ?? d.id) as String;
+            for (final p in Backend.instance.cachedProducts) {
+              final id = (p['id'] ?? '') as String;
+              if (id.isNotEmpty) names[id] = (p['name'] ?? id) as String;
             }
             final products =
                 (journey['products'] as List<dynamic>? ?? []);

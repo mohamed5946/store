@@ -199,6 +199,13 @@ bool canViewPage(Map<String, dynamic>? profile, String pageId) =>
 bool canDoAction(Map<String, dynamic>? profile, String actionId) =>
     resolveActions(profile).contains(actionId);
 
+/// Team writes (`admins` docs) are owner-only (7b/8b finding a):
+/// the rules deny admin writes to `admins` docs, so the client gate
+/// matches — an admin's role edit would otherwise hit a rules denial
+/// and queue to an outbox that can never succeed.
+bool canEditTeamMembers(Map<String, dynamic>? profile) =>
+    normalizeRole(profile?['role'] as String?) == 'owner';
+
 /// Cost column: owner, admin, sales-manager; hidden for
 /// customer-replies.
 bool canViewCost(Map<String, dynamic>? profile) =>

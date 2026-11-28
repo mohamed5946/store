@@ -125,6 +125,44 @@ class ProductData {
       discountSetAt: (d['discountSetAt'] as Timestamp?)?.toDate(),
     );
   }
+
+  /// Same shape as [fromDoc], for cached product docs (plain maps
+  /// with an 'id' key — 7b/8b: the products tab reads the cache).
+  /// `discountSetAt` may be a Timestamp (in-memory pull), an ISO
+  /// string (cache file), or a DateTime.
+  factory ProductData.fromMap(Map<String, dynamic> m) {
+    final rawImages = m['images'] as List<dynamic>? ?? [];
+    var images = rawImages
+        .whereType<Map<String, dynamic>>()
+        .map(CloudinaryImage.fromMap)
+        .where((img) => img.url.isNotEmpty)
+        .toList();
+    if (images.isEmpty) {
+      final legacyUrl = (m['imageUrl'] ?? '') as String;
+      if (legacyUrl.isNotEmpty) {
+        images = [CloudinaryImage(url: legacyUrl, publicId: '')];
+      }
+    }
+    final rawDiscount = m['discountSetAt'];
+    final discountSetAt = rawDiscount is Timestamp
+        ? rawDiscount.toDate()
+        : rawDiscount is String
+            ? DateTime.tryParse(rawDiscount)
+            : rawDiscount is DateTime
+                ? rawDiscount
+                : null;
+    return ProductData(
+      id: (m['id'] ?? '') as String,
+      name: (m['name'] ?? '') as String,
+      price: ((m['price'] ?? 0) as num).toDouble(),
+      description: (m['description'] ?? '') as String,
+      categoryId: (m['categoryId'] ?? '') as String,
+      images: images,
+      featured: (m['featured'] ?? false) == true,
+      basePrice: (m['basePrice'] as num?)?.toInt(),
+      discountSetAt: discountSetAt,
+    );
+  }
 }
 
 /// What a product save does to `discountSetAt` (B5) — see
@@ -138,6 +176,20 @@ enum DiscountSetAtAction {
 
   /// Clear the stamp (the discount is removed).
   clear,
+}
+
+/// Epoch millis of a Firestore-ish date value: Timestamp (in-memory
+/// pull), ISO string (cache file round-trip), DateTime, or raw
+/// millis. 0 when the value is missing or unparseable — undated docs
+/// sort last and never count as today.
+int docEpochMillis(Object? raw) {
+  if (raw is Timestamp) return raw.millisecondsSinceEpoch;
+  if (raw is DateTime) return raw.millisecondsSinceEpoch;
+  if (raw is num) return raw.toInt();
+  if (raw is String) {
+    return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
+  }
+  return 0;
 }
 
 class Backend {
@@ -176,6 +228,83 @@ class Backend {
         manualSales: const [],
         orders: syncSnapshot.value.collections['orders'] ?? const [],
       );
+
+  // ---- 1.1.6 (7b/8b): cache reads for the tabs ----
+  //
+  // The dashboard/orders/products tabs (and every other consumer of
+  // the removed orders/products listeners) read the snapshot through
+  // these getters — never a live listener, never a one-shot read
+  // outside a sync press. An empty cache serves empty lists, never
+  // a crash.
+
+  /// Cached orders, newest first. `createdAt` may be a Timestamp
+  /// (in-memory pull), an ISO string (cache file round-trip), a
+  /// DateTime, or missing — undated docs sort last.
+  List<Map<String, dynamic>> get cachedOrdersNewestFirst {
+    final orders = List<Map<String, dynamic>>.from(
+      syncSnapshot.value.collections['orders'] ?? const [],
+    );
+    orders.sort(
+      (a, b) => docEpochMillis(b['createdAt'])
+          .compareTo(docEpochMillis(a['createdAt'])),
+    );
+    return orders;
+  }
+
+  /// Cached products, in sync order.
+  List<Map<String, dynamic>> get cachedProducts =>
+      List<Map<String, dynamic>>.from(
+        syncSnapshot.value.collections['products'] ?? const [],
+      );
+
+  /// One cached order by id (doc id, or clientOrderId), or null.
+  Map<String, dynamic>? cachedOrderById(String id) {
+    final orders = syncSnapshot.value.collections['orders'] ?? const [];
+    for (final o in orders) {
+      if (o['id'] == id || o['clientOrderId'] == id) return o;
+    }
+    return null;
+  }
+
+  /// Cached inventory keyed by product id: {stock, reserved,
+  /// available, inStock, minStock} — the same shape the removed
+  /// `inventoryMap` live read used to return.
+  Map<String, Map<String, dynamic>> get cachedInventoryMap {
+    final map = <String, Map<String, dynamic>>{};
+    for (final d in syncSnapshot.value.collections['inventory'] ?? const []) {
+      final id = (d['id'] ?? '') as String;
+      if (id.isEmpty) continue;
+      final stock = ((d['stock'] ?? 0) as num).toInt();
+      final reserved = ((d['reserved'] ?? 0) as num).toInt();
+      map[id] = {
+        'stock': stock,
+        'reserved': reserved,
+        'available': stock - reserved,
+        'inStock': (stock - reserved) > 0,
+        'minStock': ((d['minStock'] ?? 5) as num).toInt(),
+      };
+    }
+    return map;
+  }
+
+  /// Non-cancelled cached orders created today (local day) — the
+  /// dashboard funnel card's count, from the cache.
+  int cachedOrdersTodayCount({DateTime? now}) {
+    final day = now ?? DateTime.now();
+    var count = 0;
+    for (final o in syncSnapshot.value.collections['orders'] ?? const []) {
+      if ((o['status'] ?? '') == 'cancelled') continue;
+      final at = DateTime.fromMillisecondsSinceEpoch(
+        docEpochMillis(o['createdAt']),
+      );
+      if (at.year == day.year &&
+          at.month == day.month &&
+          at.day == day.day) {
+        count++;
+      }
+    }
+    return count;
+  }
 
   final QuotaStore quotaStore = QuotaStore();
 
@@ -1128,10 +1257,11 @@ class Backend {
     return (uid: doc.id, data: doc.data());
   }
 
-  /// Changes a member's role and page/action picks (owner/admin
-  /// only). The change is logged (actor, target, before -> after).
-  /// A failed write is queued to the outbox for the next sync
-  /// instead of being lost.
+  /// Changes a member's role and page/action picks (owner only —
+  /// the rules deny admin writes to `admins` docs, so the client
+  /// gate matches; 7b/8b finding a). The change is logged (actor,
+  /// target, before -> after). A failed write is queued to the
+  /// outbox for the next sync instead of being lost.
   Future<void> updateMemberPermissions({
     required String uid,
     required String role,
@@ -1141,8 +1271,7 @@ class Backend {
   }) async {
     _requireInit();
     final me = cachedAdminProfile.value ?? await currentAdminProfile();
-    final myRole = normalizeRole(me?['role'] as String?);
-    if (myRole != 'owner' && myRole != 'admin') {
+    if (!canEditTeamMembers(me)) {
       throw BackendException(forbiddenMessage);
     }
     final beforeSnap = await db.collection('admins').doc(uid).get();
@@ -1399,9 +1528,6 @@ class Backend {
     );
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> productsStream() =>
-      db.collection('products').orderBy('createdAt').snapshots();
-
   /// Pricing (Model P, Technical Plan §1/§9): `price` is the
   /// effective (charged) price; [ProductData.basePrice] is the
   /// display-only anchor. An empty base price, or one equal to the
@@ -1487,34 +1613,6 @@ class Backend {
     );
   }
 
-  /// Live recent-orders stream for the dashboard preview (limit 100).
-  /// The Orders tab paginates instead — see fetchOrdersPage().
-  Stream<QuerySnapshot<Map<String, dynamic>>> ordersStream() => db
-      .collection('orders')
-      .orderBy('createdAt', descending: true)
-      .limit(100)
-      .snapshots();
-
-  /// One page of orders, newest first. Returns the docs + the cursor
-  /// for the next page (null when there is no next page). The Orders
-  /// tab uses this instead of the fixed-limit stream (v1.4 §5.2).
-  Future<({List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, QueryDocumentSnapshot<Map<String, dynamic>>? lastDoc})> fetchOrdersPage({
-    QueryDocumentSnapshot<Map<String, dynamic>>? startAfter,
-    int pageSize = 20,
-  }) async {
-    _requireInit();
-    var query = db
-        .collection('orders')
-        .orderBy('createdAt', descending: true)
-        .limit(pageSize);
-    if (startAfter != null) query = query.startAfterDocument(startAfter);
-    final snap = await query.get();
-    return (
-      docs: snap.docs,
-      lastDoc: snap.docs.length < pageSize ? null : snap.docs.last,
-    );
-  }
-
   /// The unified order state machine (v1.4 Decision 23). The rules
   /// enforce it too — this client-side check only gives a clear
   /// message before the write; the rules are the final guard.
@@ -1543,57 +1641,33 @@ class Backend {
     'expired': 'منتهي',
   };
 
-  /// Moves an order to [status]. Stock-moving transitions (cancel →
-  /// release the reservation; deliver → release + deduct from stock;
-  /// expire → release, sweep only) run inside ONE transaction that
-  /// updates inventory, inStock, movements, the order, and the audit
-  /// entry atomically (v1.4 §6.3). Reopen (cancelled → new, contract
-  /// §2) is now a STOCK-MOVING transaction too: it re-checks
-  /// availability per line, re-reserves, and deletes the cancel stamp
-  /// (cancelledAt + cancelReason) — the audit docIds are derived from
-  /// the real write keys, including the deleted fields. Pure status
-  /// steps (accept → prepare → ready → in transit) are an audited
-  /// batch on the order alone. The lifecycle timestamps
-  /// (acceptedAt / deliveredAt / cancelledAt) are stamped with the
-  /// transition; cancelReason is set on cancel/expire.
+  /// Moves an order to [status] — through the outbox (7b/8b), never
+  /// a direct write: the change is queued and pushed on the next sync
+  /// press, where the transition runs (stock-moving transitions run
+  /// there as the same transaction the direct path used to run, with
+  /// the live order re-checked against the queued `from`). The
+  /// current status is read from the CACHE, never a live read; the
+  /// `orders.changeStatus` action is checked first, so a forbidden
+  /// change never queues an entry that can never succeed. Until the
+  /// sync, the order still shows its old status in the list.
   Future<void> setOrderStatus(String id, String status, {String? reason}) async {
     _requireInit();
-    final orderRef = db.collection('orders').doc(id);
-    final snap = await orderRef.get();
-    final order = snap.data();
+    if (!await hasPermission('orders.changeStatus')) {
+      throw BackendException(forbiddenMessage);
+    }
+    final order = cachedOrderById(id);
     if (order == null) throw BackendException('الطلب مش موجود');
     final from = (order['status'] ?? '') as String;
     if (!isAllowedOrderTransition(from, status)) {
       throw BackendException('مينفعش تنقل الطلب من ${orderStatusLabels[from] ?? from} لـ ${orderStatusLabels[status] ?? status}');
     }
-    if (status == 'cancelled' || status == 'delivered' || status == 'expired') {
-      await _stockMovingTransition(
-        id,
-        status,
-        from: from,
-        reason: reason,
-        actorUid: auth.currentUser?.uid ?? '',
-        actorName: auth.currentUser?.email ?? '',
-        source: 'flutter_admin',
-      );
-      Diagnostics.instance.log('Order $id: $from -> $status (stock moved)');
-      return;
-    }
-    if (from == 'cancelled' && status == 'new') {
-      await _reopenTransition(id);
-      Diagnostics.instance.log('Order $id: cancelled -> new (re-reserved)');
-      return;
-    }
-    final orderUpdate = <String, dynamic>{'status': status};
-    if (status == 'accepted') orderUpdate['acceptedAt'] = FieldValue.serverTimestamp();
-    await _auditedBatch(
-      writes: {'orders/$id': orderUpdate},
-      sensitive: {'orders/$id': {'status': status}},
-      operation: 'status_change',
-      oldValues: {'orders/$id': {'status': from}},
-      topNewValues: {'status': status},
-    );
-    Diagnostics.instance.log('Order $id: $from -> $status');
+    await queueOutboxEntry(buildOrderStatusOutboxEntry(
+      orderId: id,
+      from: from,
+      status: status,
+      reason: reason,
+    ));
+    Diagnostics.instance.log('Order $id: $from -> $status queued for sync');
   }
 
   /// The stock-moving transaction shared by cancel / deliver /
@@ -1970,28 +2044,6 @@ class Backend {
         .get();
     final orders = snap.docs.map((d) => _jsonDoc(d.id, d.data())).toList();
     return deriveCustomers(orders);
-  }
-
-  /// Inventory keyed by product id: {stock, reserved, available,
-  /// inStock, minStock}. The admin apps read it for the stock-visibility
-  /// display; the storefront never sees quantities.
-  Future<Map<String, Map<String, dynamic>>> inventoryMap() async {
-    _requireInit();
-    final snap = await db.collection('inventory').get();
-    final map = <String, Map<String, dynamic>>{};
-    for (final d in snap.docs) {
-      final data = d.data();
-      final stock = ((data['stock'] ?? 0) as num).toInt();
-      final reserved = ((data['reserved'] ?? 0) as num).toInt();
-      map[d.id] = {
-        'stock': stock,
-        'reserved': reserved,
-        'available': stock - reserved,
-        'inStock': (stock - reserved) > 0,
-        'minStock': ((data['minStock'] ?? 5) as num).toInt(),
-      };
-    }
-    return map;
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> shippingCompaniesStream() =>
@@ -2516,11 +2568,10 @@ class Backend {
     if (auth.currentUser?.uid == uid) {
       throw BackendException('مينفعش تشيل حسابك انت من الفريق');
     }
-    final myRole = normalizeRole(
-      (cachedAdminProfile.value ?? await currentAdminProfile())?['role']
-          as String?,
-    );
-    if (myRole != 'owner' && myRole != 'admin') {
+    // Owner only (7b/8b finding a): the rules deny admin writes to
+    // `admins` docs, including deletes — the client gate matches.
+    final me = cachedAdminProfile.value ?? await currentAdminProfile();
+    if (!canEditTeamMembers(me)) {
       throw BackendException(forbiddenMessage);
     }
     final doc = await db.collection('admins').doc(uid).get();
@@ -2880,21 +2931,6 @@ class Backend {
     return snap.docs
         .where((d) =>
             isValidEgyptianMobile((d.data()['phone'] ?? '') as String))
-        .length;
-  }
-
-  /// Non-cancelled orders created today (dashboard funnel card).
-  Future<int> ordersTodayCount() async {
-    _requireInit();
-    final now = DateTime.now();
-    final start = Timestamp.fromDate(DateTime(now.year, now.month, now.day));
-    final snap = await db
-        .collection('orders')
-        .where('createdAt', isGreaterThanOrEqualTo: start)
-        .limit(200)
-        .get();
-    return snap.docs
-        .where((d) => (d.data()['status'] ?? '') != 'cancelled')
         .length;
   }
 
@@ -3770,10 +3806,43 @@ class _FirestoreSyncRemote implements SyncRemote {
   @override
   Future<void> pushOutboxEntry(OutboxEntry entry) async {
     if (entry.kind == 'order_status') {
+      final status = (entry.fields['status'] ?? '') as String;
+      final from = (entry.fields['from'] ?? '') as String;
+      final reason = entry.fields['reason'] as String?;
+      // Stock-moving transitions run here, at push time, as the same
+      // transaction the direct path used to run — inventory,
+      // movements and lifecycle stamps move together, and the live
+      // order is re-checked against the queued `from` inside, so a
+      // status that moved meanwhile fails the entry instead of
+      // overwriting silently.
+      if (status == 'cancelled' ||
+          status == 'delivered' ||
+          status == 'expired') {
+        await _backend._stockMovingTransition(
+          entry.docId,
+          status,
+          from: from,
+          reason: reason,
+          actorUid: _backend.auth.currentUser?.uid ?? '',
+          actorName: _backend.auth.currentUser?.email ?? '',
+          source: 'flutter_admin',
+        );
+        return;
+      }
+      if (from == 'cancelled' && status == 'new') {
+        await _backend._reopenTransition(entry.docId);
+        return;
+      }
+      final orderUpdate = <String, dynamic>{'status': status};
+      if (status == 'accepted') {
+        orderUpdate['acceptedAt'] = FieldValue.serverTimestamp();
+      }
       await _backend.auditedWrite(
-        writes: {'orders/${entry.docId}': entry.fields},
-        sensitive: {'orders/${entry.docId}': entry.fields},
+        writes: {'orders/${entry.docId}': orderUpdate},
+        sensitive: {'orders/${entry.docId}': {'status': status}},
         operation: 'order_status',
+        oldValues: {'orders/${entry.docId}': {'status': from}},
+        topNewValues: {'status': status},
       );
       return;
     }

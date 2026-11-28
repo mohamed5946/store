@@ -49,7 +49,9 @@ class _ManualOrderScreenState extends State<ManualOrderScreen> {
     try {
       final canCreate = await Backend.instance.hasPermission('orders_create_manual');
       final companies = await Backend.instance.fetchShippingCompanies();
-      final inventory = await Backend.instance.inventoryMap();
+      // 7b/8b: availability comes from the cached inventory, never
+      // the removed one-shot inventory read.
+      final inventory = Backend.instance.cachedInventoryMap;
       if (!mounted) return;
       setState(() {
         _canCreate = canCreate;
@@ -168,22 +170,19 @@ class _ManualOrderScreenState extends State<ManualOrderScreen> {
                       const Text('المنتجات',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       const SizedBox(height: 8),
-                      StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                        stream: Backend.instance.productsStream(),
-                        builder: (context, snap) {
-                          if (snap.connectionState == ConnectionState.waiting) {
-                            return const Center(child: CircularProgressIndicator());
-                          }
-                          if (snap.hasError) {
-                            return Text('تعذر تحميل المنتجات: ${snap.error}');
-                          }
-                          final docs = snap.data?.docs ?? [];
+                      // 7b/8b: the product picker reads the cached
+                      // products, never the removed live listener.
+                      ValueListenableBuilder<StoreCacheSnapshot>(
+                        valueListenable: Backend.instance.syncSnapshot,
+                        builder: (context, snapshot, _) {
+                          final docs = Backend.instance.cachedProducts;
                           if (docs.isEmpty) return const Text('مفيش منتجات لسه');
                           return Column(
                             children: docs.map((d) {
-                              final data = d.data();
-                              final qty = _quantities[d.id] ?? 0;
-                              final inv = _inventory[d.id];
+                              final data = d;
+                              final id = (d['id'] ?? '') as String;
+                              final qty = _quantities[id] ?? 0;
+                              final inv = _inventory[id];
                               final available = inv == null
                                   ? null
                                   : (inv['available'] as int?) ?? 0;
@@ -209,13 +208,13 @@ class _ManualOrderScreenState extends State<ManualOrderScreen> {
                                       onPressed: qty == 0
                                           ? null
                                           : () => setState(
-                                              () => _quantities[d.id] = qty - 1),
+                                              () => _quantities[id] = qty - 1),
                                     ),
                                     Text('$qty'),
                                     IconButton(
                                       icon: const Icon(Icons.add_circle_outline),
                                       onPressed: () => setState(
-                                          () => _quantities[d.id] = qty + 1),
+                                          () => _quantities[id] = qty + 1),
                                     ),
                                   ],
                                 ),
