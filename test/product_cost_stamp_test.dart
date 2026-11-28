@@ -4,7 +4,6 @@
 // leaves the cost column (which reads productCosts) stale and logs
 // a cost-mismatch on every sync.
 import 'package:flutter_test/flutter_test.dart';
-import 'package:storeadmin/core/permissions.dart';
 import 'package:storeadmin/services/backend.dart';
 
 void main() {

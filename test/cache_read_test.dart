@@ -3,7 +3,6 @@
 // inventoryMap consumers) read these getters, never a live listener.
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:storeadmin/core/sync_cache.dart';
 import 'package:storeadmin/services/backend.dart';
 
 void _seed({

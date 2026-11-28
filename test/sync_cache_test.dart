@@ -313,10 +313,10 @@ void main() {
   });
 
   group('Timestamp-safe cache serialization (7c)', () {
-    Future<Directory> _tempDir() =>
+    Future<Directory> tempDir() =>
         Directory.systemTemp.createTemp('store_cache_7c_');
 
-    StoreCacheSnapshot _snapshotWithRealDocs() {
+    StoreCacheSnapshot snapshotWithRealDocs() {
       final Map<String, dynamic> order = {
         'id': 'ord-1',
         'clientOrderId': 'ord-1',
@@ -352,9 +352,9 @@ void main() {
 
     test('a snapshot with real Firestore docs round-trips save -> load identically',
         () async {
-      final dir = await _tempDir();
+      final dir = await tempDir();
       try {
-        final snap = _snapshotWithRealDocs();
+        final snap = snapshotWithRealDocs();
         await StoreCacheFile.writeTo(dir, snap);
         final loaded = await StoreCacheFile.readFrom(dir);
         expect(loaded.lastSyncAt, DateTime.utc(2026, 11, 28, 12));
@@ -381,7 +381,7 @@ void main() {
     });
 
     test('toJson of a Timestamp-bearing snapshot is JSON-safe', () {
-      final snap = _snapshotWithRealDocs();
+      final snap = snapshotWithRealDocs();
       expect(() => jsonEncode(snap.toJson()), returnsNormally);
       expect(() => estimateSnapshotBytes(snap.toJson()), returnsNormally);
       expect(estimateSnapshotBytes(snap.toJson()), isPositive);
@@ -389,7 +389,7 @@ void main() {
 
     test('a server-timestamp sentinel in a doc does not break the save',
         () async {
-      final dir = await _tempDir();
+      final dir = await tempDir();
       try {
         final snap = StoreCacheSnapshot(collections: {
           'orders': [
@@ -418,7 +418,7 @@ void main() {
 
     test('a corrupt cache file loads as an empty snapshot, never a crash',
         () async {
-      final dir = await _tempDir();
+      final dir = await tempDir();
       try {
         final file = File('${dir.path}/$storeCacheFileName');
         await file.writeAsString('this is not json {{{');
@@ -431,7 +431,7 @@ void main() {
     });
 
     test('an old-schema snapshot is discarded, not loaded', () async {
-      final dir = await _tempDir();
+      final dir = await tempDir();
       try {
         final file = File('${dir.path}/$storeCacheFileName');
         await file.writeAsString(jsonEncode({
