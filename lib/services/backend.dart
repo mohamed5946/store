@@ -73,6 +73,7 @@ class ProductData {
     this.featured = false,
     this.basePrice,
     this.discountSetAt,
+    this.costPrice,
   });
   final String id;
   final String name;
@@ -98,6 +99,14 @@ class ProductData {
   /// re-saving a different discounted price does NOT reset it. The
   /// admin product list shows "خصم نشط منذ X يوم" from this stamp.
   final DateTime? discountSetAt;
+
+  /// Cost price (M9, 1.1.6): the value the product form supplies,
+  /// or null when the form left the cost untouched. Null means "no
+  /// cost write" — an existing cost is never cleared by saving the
+  /// product without touching the cost field, and a new product
+  /// with no cost simply has no `productCosts` doc (like the
+  /// backfill's skip). A genuine zero cost is 0, not null.
+  final int? costPrice;
 
   factory ProductData.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? {};
@@ -1012,14 +1021,58 @@ class Backend {
 
   /// The recorded cost of a product, from its inventory document
   /// (decision D4). Null when the product has no recorded cost —
-  /// unknown cost is not below cost, so no below-cost warning.
+  /// unknown cost is not below cost, so no below-cost warning. A
+  /// genuine zero cost reads as null here (it is not below any price
+  /// either).
   Future<int?> productCostPrice(String productId) async {
+    final raw = await productCostValue(productId);
+    if (raw == null || raw <= 0) return null;
+    return raw;
+  }
+
+  /// The raw recorded cost, including a genuine zero (M9): null
+  /// only when the product has no inventory doc or no numeric cost.
+  /// The product form prefills from this, so a 0 cost is not lost.
+  Future<int?> productCostValue(String productId) async {
     _requireInit();
     final snap = await db.collection('inventory').doc(productId).get();
     final raw = snap.data()?['costPrice'];
     if (raw is! num) return null;
-    final cost = raw.toInt();
-    return cost > 0 ? cost : null;
+    return raw.toInt();
+  }
+
+  /// Cost-stamping writes (M9, 1.1.6 — pure, unit-tested in
+  /// test/product_cost_stamp_test.dart). The product create/edit flow
+  /// writes `productCosts/{id}` in the SAME audited batch that
+  /// updates `inventory.costPrice`, so the cost column (which reads
+  /// `productCosts`) never goes stale after a cost edit and the next
+  /// sync logs no cost-mismatch: both docs carry the identical value.
+  /// [inventoryExists] false (a product with no inventory doc yet)
+  /// writes the inventory doc in its create shape — stock 0,
+  /// reserved 0, the same cost — which keeps the product out of stock
+  /// exactly as a missing inventory doc did. A merge with only
+  /// `costPrice` must never be used for a missing doc: it would fail
+  /// the rules' inventory-create branch (stock/reserved required).
+  static Map<String, Map<String, dynamic>> productCostStampWrites({
+    required String productId,
+    required int costPrice,
+    required bool inventoryExists,
+  }) {
+    final writes = <String, Map<String, dynamic>>{
+      'productCosts/$productId': {'costPrice': costPrice},
+    };
+    if (inventoryExists) {
+      writes['inventory/$productId'] = {'costPrice': costPrice};
+    } else {
+      writes['inventory/$productId'] = {
+        'stock': 0,
+        'reserved': 0,
+        'costPrice': costPrice,
+        'productId': productId,
+        'minStock': 5,
+      };
+    }
+    return writes;
   }
 
   /// A whole-number price/total stored as int, not double: the new
@@ -1576,15 +1629,40 @@ class Backend {
       // a missing inStock flag as available.
       data['inStock'] = false;
     }
-    await _auditedBatch(
-      writes: {'products/$id': data},
-      sensitive: {
-        'products/$id': {
-          'price': p.price,
-          'basePrice': hasDiscount ? wholeNum(p.basePrice!) : null,
-          if (p.id.isEmpty) 'inStock': false,
-        },
+    // M9 (1.1.6): a supplied cost is stamped to `productCosts` in
+    // the SAME audited batch that updates `inventory.costPrice` —
+    // the cost column reads productCosts, so without this write it
+    // would show the stale old cost and every sync would log a
+    // cost-mismatch. Null cost = the form left the cost untouched:
+    // no cost write at all. A new product has no inventory doc yet;
+    // an existing one may or may not — one live read decides which
+    // inventory shape the stamp takes (merge vs create-shape).
+    final writes = <String, Map<String, dynamic>>{'products/$id': data};
+    final sensitive = <String, Map<String, dynamic>>{
+      'products/$id': {
+        'price': p.price,
+        'basePrice': hasDiscount ? wholeNum(p.basePrice!) : null,
+        if (p.id.isEmpty) 'inStock': false,
       },
+    };
+    if (p.costPrice != null) {
+      final cost = p.costPrice!;
+      final inventoryExists = p.id.isEmpty
+          ? false
+          : (await db.collection('inventory').doc(id).get()).exists;
+      final stamp = productCostStampWrites(
+        productId: id,
+        costPrice: cost,
+        inventoryExists: inventoryExists,
+      );
+      writes.addAll(stamp);
+      for (final entry in stamp.entries) {
+        sensitive[entry.key] = {'costPrice': entry.value['costPrice']};
+      }
+    }
+    await _auditedBatch(
+      writes: writes,
+      sensitive: sensitive,
       operation: p.id.isEmpty ? 'create' : 'update',
       topNewValues: belowCostConfirmed
           ? const {'belowCostConfirmed': true}

@@ -162,6 +162,23 @@ class _ProductsTabState extends State<_ProductsTab> {
     // Decision D4: set only after the admin confirms a below-cost
     // price a second time, on a separate tap.
     var belowCostConfirmed = false;
+    // M9 (1.1.6): the cost field shows only to owner/admin
+    // (canEditCost — productCosts writes are owner/admin-only in the
+    // rules). Prefilled with the recorded cost, 0 included; empty
+    // means "leave the cost untouched", never "set it to 0".
+    final profile = Backend.instance.cachedAdminProfile.value ??
+        await Backend.instance.currentAdminProfile().catchError((_) => null);
+    final canSetCost = canEditCost(profile);
+    int? initialCost;
+    if (existing != null && canSetCost) {
+      try {
+        initialCost = await Backend.instance.productCostValue(existing.id);
+      } catch (_) {
+        initialCost = null;
+      }
+    }
+    final cost = TextEditingController(text: initialCost?.toString() ?? '');
+    if (!context.mounted) return;
     await showDialog<void>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -190,6 +207,15 @@ class _ProductsTabState extends State<_ProductsTab> {
                         labelText: 'السعر قبل الخصم (اختياري)',
                         hintText: 'فاضي = مفيش خصم'),
                   ),
+                  if (canSetCost)
+                    TextField(
+                      controller: cost,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                          labelText: 'التكلفة (ج.م) — اختياري',
+                          hintText: 'فاضي = من غير تغيير'),
+                    ),
                   TextField(
                       controller: desc,
                       onChanged: (_) => setState(() {}),
@@ -389,6 +415,21 @@ class _ProductsTabState extends State<_ProductsTab> {
                             return;
                           }
                         }
+                        // M9: an empty cost leaves the recorded cost
+                        // untouched (null = no cost write); a value
+                        // must be an integer >= 0 (0 is a real cost).
+                        int? costValue;
+                        if (canSetCost) {
+                          final costRaw = cost.text.trim();
+                          if (costRaw.isNotEmpty) {
+                            costValue = int.tryParse(costRaw);
+                            if (costValue == null || costValue < 0) {
+                              setState(() => errorText =
+                                  'التكلفة لازم تكون رقم صحيح صفر أو أكتر');
+                              return;
+                            }
+                          }
+                        }
                         final priceError =
                             Backend.validateProductPrices(
                                 price: priceInt, basePrice: baseValue);
@@ -408,10 +449,18 @@ class _ProductsTabState extends State<_ProductsTab> {
                           // confirmation (separate tap), recorded in
                           // the audit entry. No recorded cost = no
                           // warning (unknown cost is not below cost).
+                          // The cost in force after this save is the
+                          // newly typed one, else the recorded one;
+                          // a member who cannot set costs keeps the
+                          // old live check.
                           if (existing != null && !belowCostConfirmed) {
-                            final cost = await Backend.instance
-                                .productCostPrice(existing.id);
-                            if (cost != null && priceInt < cost) {
+                            final cost = canSetCost
+                                ? (costValue ?? initialCost)
+                                : await Backend.instance
+                                    .productCostPrice(existing.id);
+                            if (cost != null &&
+                                cost > 0 &&
+                                priceInt < cost) {
                               if (!c.mounted) {
                                 setState(() => busy = false);
                                 return;
@@ -455,6 +504,7 @@ class _ProductsTabState extends State<_ProductsTab> {
                               images: images,
                               basePrice: baseValue,
                               discountSetAt: existing?.discountSetAt,
+                              costPrice: canSetCost ? costValue : null,
                             ),
                             belowCostConfirmed: belowCostConfirmed,
                           );

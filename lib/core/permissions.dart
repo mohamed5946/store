@@ -215,6 +215,17 @@ bool canEditTeamMembers(Map<String, dynamic>? profile) =>
 bool canViewCost(Map<String, dynamic>? profile) =>
     canDoAction(profile, 'cost.view');
 
+/// Cost editing (M9, 1.1.6): `productCosts` writes are owner/admin
+/// ONLY in the rules, so only owner/admin may set a cost. A
+/// sales-manager with a `cost.edit` pick still cannot write
+/// `productCosts` (the rules deny the whole batch), so the cost
+/// field is hidden for them instead of failing the save. If the
+/// rules ever widen to `cost.edit`, this gate widens with them.
+bool canEditCost(Map<String, dynamic>? profile) {
+  final role = normalizeRole(profile?['role'] as String?);
+  return role == 'owner' || role == 'admin';
+}
+
 /// Owner quota view (Settings -> My Account): owner only.
 bool canViewQuota(Map<String, dynamic>? profile) =>
     normalizeRole(profile?['role'] as String?) == 'owner';
