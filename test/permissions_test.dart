@@ -1,8 +1,10 @@
 // 1.1.6 Task 8 — team + permissions tests (TDD red first).
 // Role names are fixed: owner, admin, sales-manager, customer-replies.
 // Legacy 'manager' maps to 'sales-manager'. Picks override role
-// defaults; no picks -> role default ONLY for the two named existing
-// accounts (owner + mhamed); every other account is default-deny.
+// defaults; no picks -> FULL ACCESS for the two named existing
+// accounts (owner + mhamed, D8); every other account is default-deny.
+// Role defaults are the Team form's pre-checked starting values only,
+// not a runtime fallback.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:storeadmin/core/permissions.dart';
 
@@ -54,8 +56,8 @@ void main() {
     });
 
     test('sales-manager can change order status and edit products, sees cost', () {
-      // Role defaults apply on the named-account path (mhamed);
-      // a non-named account with no picks is default-deny.
+      // Named account (mhamed) gets FULL access until picks are set
+      // (D8); a non-named account with no picks is default-deny.
       final p = profile(role: 'sales-manager', email: 'ma46701564@gmail.com');
       expect(canDoAction(p, 'orders.changeStatus'), isTrue);
       expect(canDoAction(p, 'products.edit'), isTrue);
@@ -99,12 +101,17 @@ void main() {
       expect(canDoAction(p, 'orders.changeStatus'), isFalse);
     });
 
-    test('no picks + named existing account -> role default applies', () {
+    test('no picks + named existing account -> full access (D8)', () {
       final owner = profile(role: 'owner', email: 'ma4670156@gmail.com');
+      expect(resolvePages(owner).length, canonicalPageIds.length);
       expect(canViewPage(owner, 'team'), isTrue);
       final mhamed = profile(role: 'sales-manager', email: 'ma46701564@gmail.com');
-      expect(canViewPage(mhamed, 'orders'), isTrue);
-      expect(canViewPage(mhamed, 'team'), isFalse);
+      expect(resolvePages(mhamed).length, canonicalPageIds.length);
+      expect(resolveActions(mhamed).length, canonicalActionIds.length);
+      expect(canViewPage(mhamed, 'team'), isTrue);
+      expect(canViewPage(mhamed, 'settings'), isTrue);
+      expect(canViewPage(mhamed, 'activitylog'), isTrue);
+      expect(canDoAction(mhamed, 'cost.edit'), isTrue);
     });
 
     test('no picks + any other account -> default-deny', () {
@@ -112,6 +119,53 @@ void main() {
       expect(canViewPage(p, 'orders'), isFalse);
       expect(canViewPage(p, 'dashboard'), isFalse);
       expect(canDoAction(p, 'orders.view'), isFalse);
+    });
+  });
+
+  group('D8 named no-picks -> full access', () {
+    test('mhamed (sales-manager, no picks) keeps full access', () {
+      final mhamed = profile(role: 'sales-manager', email: 'ma46701564@gmail.com');
+      expect(resolvePages(mhamed).length, canonicalPageIds.length);
+      expect(resolveActions(mhamed).length, canonicalActionIds.length);
+      expect(canViewPage(mhamed, 'team'), isTrue);
+      expect(canViewPage(mhamed, 'settings'), isTrue);
+      expect(canViewPage(mhamed, 'activitylog'), isTrue);
+      expect(canDoAction(mhamed, 'cost.edit'), isTrue);
+      expect(visibleAndroidTabs(mhamed).length, 9);
+    });
+
+    test('owner (no picks) keeps full access', () {
+      final owner = profile(role: 'owner', email: 'ma4670156@gmail.com');
+      expect(resolvePages(owner).length, canonicalPageIds.length);
+      expect(resolveActions(owner).length, canonicalActionIds.length);
+    });
+
+    test('owner email identifies the owner account regardless of stored role', () {
+      // Named accounts are identified by email (same as mhamed);
+      // the owner email never resolves to a role default.
+      final p = profile(role: 'sales-manager', email: 'ma4670156@gmail.com');
+      expect(resolvePages(p).length, canonicalPageIds.length);
+      expect(canViewPage(p, 'team'), isTrue);
+    });
+
+    test('non-named sales-manager with no picks -> deny (unchanged)', () {
+      final p = profile(role: 'sales-manager', email: 'new@example.com');
+      expect(resolvePages(p), isEmpty);
+      expect(resolveActions(p), isEmpty);
+      expect(canViewPage(p, 'orders'), isFalse);
+      expect(canDoAction(p, 'orders.view'), isFalse);
+    });
+
+    test('picks set on a named account -> picks win (unchanged)', () {
+      final mhamed = profile(
+        role: 'sales-manager',
+        email: 'ma46701564@gmail.com',
+        pages: {'orders': true, 'team': false},
+        actions: {'orders.view': true, 'cost.edit': false},
+      );
+      expect(resolvePages(mhamed), {'orders'});
+      expect(canViewPage(mhamed, 'team'), isFalse);
+      expect(canDoAction(mhamed, 'cost.edit'), isFalse);
     });
   });
 
@@ -131,9 +185,10 @@ void main() {
     });
 
     test('visible tabs follow page visibility', () {
-      final p = profile(role: 'customer-replies', email: 'ma4670156@gmail.com');
-      // customer-replies default (named account path is owner-only;
-      // use picks to pin the role default here).
+      final p = profile(role: 'customer-replies', email: 'new@example.com');
+      // customer-replies default (named-account full access is
+      // email-based, so use a non-named email for the default-deny
+      // case; use picks to pin the role default here).
       final withPicks = profile(
         role: 'customer-replies',
         pages: {for (final pg in roleDefaultPages('customer-replies')) pg: true},

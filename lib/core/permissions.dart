@@ -11,9 +11,10 @@
 // A forbidden action shows "دي مش من صلاحياتك" and changes nothing.
 //
 // Precedence: a member's picks override role defaults; no picks ->
-// the role default applies ONLY for the two named existing accounts
-// (owner + mhamed) until the owner sets picks; every other account
-// with no picks is default-deny.
+// the two named existing accounts (owner + mhamed) get FULL access
+// until the owner sets their picks (D8); every other account with
+// no picks is default-deny. Role defaults are the Team form's
+// pre-checked starting values only, not a runtime fallback.
 
 /// Exact message for a forbidden action.
 const String forbiddenMessage = 'دي مش من صلاحياتك';
@@ -72,9 +73,10 @@ const List<String> canonicalActionIds = [
   'cost.edit',
 ];
 
-/// The two named existing accounts that keep default-allow until the
-/// owner sets their picks (design, Team and permissions). Identified
-/// by role 'owner', or by the backup manager username/email.
+/// The two named existing accounts that keep full access until the
+/// owner sets their picks (D8, Alternative K). Identified by email:
+/// the owner account, or the backup manager username/email.
+const String ownerEmail = 'ma4670156@gmail.com';
 const String backupManagerUsername = 'mhamed';
 const String backupManagerEmail = 'ma46701564@gmail.com';
 
@@ -139,14 +141,16 @@ Set<String> roleDefaultActions(String role) {
 }
 
 /// True when this profile is one of the two named existing accounts
-/// (owner, or the backup manager 'mhamed').
+/// (owner, or the backup manager 'mhamed'). Named accounts are
+/// identified by email, regardless of the stored role.
 bool isDefaultAllowAccount(Map<String, dynamic>? profile) {
   if (profile == null) return false;
   if (normalizeRole(profile['role'] as String?) == 'owner') return true;
   final email = ((profile['email'] ?? '') as String).toLowerCase().trim();
   final name = ((profile['name'] ?? '') as String).toLowerCase().trim();
   final username = ((profile['username'] ?? '') as String).toLowerCase().trim();
-  return email == backupManagerEmail ||
+  return email == ownerEmail ||
+      email == backupManagerEmail ||
       email.split('@').first == backupManagerUsername ||
       name == backupManagerUsername ||
       username == backupManagerUsername;
@@ -166,8 +170,8 @@ Map<String, bool>? _picksMap(
 }
 
 /// Resolves the effective page set: picks override role defaults;
-/// with no picks, the role default applies only for the two named
-/// existing accounts — every other account is default-deny.
+/// with no picks, the two named existing accounts get FULL access
+/// (D8) — every other account is default-deny.
 Set<String> resolvePages(Map<String, dynamic>? profile) {
   if (profile == null) return {};
   final role = normalizeRole(profile['role'] as String?);
@@ -176,7 +180,7 @@ Set<String> resolvePages(Map<String, dynamic>? profile) {
   if (picks != null) {
     return picks.entries.where((e) => e.value).map((e) => e.key).toSet();
   }
-  if (isDefaultAllowAccount(profile)) return roleDefaultPages(role);
+  if (isDefaultAllowAccount(profile)) return canonicalPageIds.toSet();
   return {};
 }
 
@@ -189,7 +193,7 @@ Set<String> resolveActions(Map<String, dynamic>? profile) {
   if (picks != null) {
     return picks.entries.where((e) => e.value).map((e) => e.key).toSet();
   }
-  if (isDefaultAllowAccount(profile)) return roleDefaultActions(role);
+  if (isDefaultAllowAccount(profile)) return canonicalActionIds.toSet();
   return {};
 }
 
