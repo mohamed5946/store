@@ -209,17 +209,29 @@ service cloud.firestore {
     /* 1.1.6: cost visibility (productCosts reads). Owner/admin always;
      * any other role needs the stored `cost.view` action permission
      * (permissions.actions['cost.view']). The get(admins/{uid}) costs
-     * 1 billed read per request. No picks stored means no cost.view —
-     * the app resolves role defaults for the two named existing
-     * accounts, so a member with no picks keeps app-level cost
-     * visibility only once the owner sets their picks (Team page). */
+     * 1 billed read per request. Role defaults (11b): a
+     * sales-manager with NO action picks stored at all
+     * (permissions.actions absent) gets the role default, which
+     * includes cost.view — so a sales-manager on first sign-in,
+     * before the owner sets picks (including `mhamed`), can read
+     * costs. Once ANY action pick is stored, picks win over the
+     * default: cost.view must then be explicitly true (an explicit
+     * false, or an actions map that simply omits it, denies).
+     * customer-replies has no cost default: no picks means denied,
+     * and only an explicit cost.view: true pick allows the read.
+     * This mirrors the app-side resolution in
+     * lib/core/permissions.dart (resolveActions: a present picks
+     * map wins entirely; the role default applies only when no
+     * picks map exists). */
     function hasCostView() {
       let admin = request.auth == null ? null : get(/databases/$(database)/documents/admins/$(request.auth.uid));
       let perms = admin == null ? null : admin.data.get('permissions', null);
       let actions = perms == null ? null : perms.get('actions', null);
+      let role = admin == null ? null : admin.data.get('role', null);
       return admin != null
-        && (admin.data.get('role', null) in ['owner', 'admin']
-          || (actions != null && actions.get('cost.view', false) == true));
+        && (role in ['owner', 'admin']
+          || (actions != null && actions.get('cost.view', false) == true)
+          || (role == 'sales-manager' && actions == null));
     }
 
     /* The audit entry as projected after this request, or null when the
@@ -1302,8 +1314,10 @@ service cloud.firestore {
     // ---- productCosts (1.1.6): cost lives in its own document so
     // the rules can deny it to a role without cost.view — rules
     // cannot hide a field inside a document. Read: owner/admin +
-    // any role with the stored cost.view action (hasCostView, 1
-    // billed admins get per request). Write: owner/admin only,
+    // any role with the stored cost.view action, plus a
+    // sales-manager with no action picks stored at all (role
+    // default, 11b — hasCostView, 1 billed admins get per request).
+    // Write: owner/admin only,
     // through the product create/edit flow (the same batched write
     // that updates inventory.costPrice), audited like every admin
     // write. Precedence: inventory.costPrice is the transactional

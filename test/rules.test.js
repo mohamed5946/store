@@ -54,6 +54,12 @@ const REPLIES_UID = 'replies-uid';
 const LEGACY_UID = 'legacy-uid';
 const SM_COST_UID = 'sm-cost-uid';
 const SM_NOCOST_UID = 'sm-nocost-uid';
+// 1.1.6 (11b): role-defaults follow-up — a sales-manager with an
+// explicit cost.view: false pick, a customer-replies member with no
+// picks at all, and one with an explicit cost.view: true pick.
+const SM_DENIED_UID = 'sm-denied-uid';
+const REPLIES_NOPICKS_UID = 'replies-nopicks-uid';
+const REPLIES_COST_UID = 'replies-cost-uid';
 
 let testEnv;
 let opCounter = 0;
@@ -97,6 +103,19 @@ before(async () => {
     await setDoc(doc(db, 'admins', SM_NOCOST_UID), {
       role: 'sales-manager', name: 'Sales Manager (no cost)',
       permissions: { actions: { 'products.edit': true } },
+    });
+    // 1.1.6 (11b): explicit cost.view denial, and the two
+    // customer-replies shapes (no picks / explicit cost.view).
+    await setDoc(doc(db, 'admins', SM_DENIED_UID), {
+      role: 'sales-manager', name: 'Sales Manager (cost denied)',
+      permissions: { actions: { 'cost.view': false, 'products.edit': true } },
+    });
+    await setDoc(doc(db, 'admins', REPLIES_NOPICKS_UID), {
+      role: 'customer-replies', name: 'Replies (no picks)',
+    });
+    await setDoc(doc(db, 'admins', REPLIES_COST_UID), {
+      role: 'customer-replies', name: 'Replies (cost)',
+      permissions: { actions: { 'cost.view': true, 'orders.addNote': true } },
     });
     // 1.1.6: productCosts — the read source for the cost column.
     await setDoc(doc(db, 'productCosts', 'prod-1'), { costPrice: 300, updatedAt: serverTimestamp() });
@@ -317,6 +336,9 @@ function repliesDb() { return testEnv.authenticatedContext(REPLIES_UID).firestor
 function legacyDb() { return testEnv.authenticatedContext(LEGACY_UID).firestore(); }
 function smCostDb() { return testEnv.authenticatedContext(SM_COST_UID).firestore(); }
 function smNoCostDb() { return testEnv.authenticatedContext(SM_NOCOST_UID).firestore(); }
+function smDeniedDb() { return testEnv.authenticatedContext(SM_DENIED_UID).firestore(); }
+function repliesNoPicksDb() { return testEnv.authenticatedContext(REPLIES_NOPICKS_UID).firestore(); }
+function repliesCostDb() { return testEnv.authenticatedContext(REPLIES_COST_UID).firestore(); }
 function anonDb() { return testEnv.unauthenticatedContext().firestore(); }
 
 /* 1.1.6: mirrors the storefront's unitCostForInventory (COST-STAMP
@@ -2747,6 +2769,23 @@ test('1.1.6: productCosts reads need cost.view — owner/admin pass, others fail
   await assertFails(getDoc(doc(anonDb(), 'productCosts', 'prod-1')));
   await assertSucceeds(getDocs(collection(adminDb(), 'productCosts')));
   await assertFails(getDocs(collection(repliesDb(), 'productCosts')));
+});
+
+test('1.1.6 (11b): productCosts reads encode role defaults — no-picks sales-manager passes, explicit deny fails', async () => {
+  // Sales-manager with NO picks at all (MANAGER_UID carries no
+  // permissions field): the role default applies, cost.view included.
+  await assertSucceeds(getDoc(doc(managerDb(), 'productCosts', 'prod-1')));
+  await assertSucceeds(getDocs(collection(managerDb(), 'productCosts')));
+  // Sales-manager with an explicit cost.view: false pick: denied.
+  await assertFails(getDoc(doc(smDeniedDb(), 'productCosts', 'prod-1')));
+  // Sales-manager with picks set but no cost.view pick: picks win
+  // over the role default, so still denied (pins the existing
+  // smNoCost seed against the 11b change).
+  await assertFails(getDoc(doc(smNoCostDb(), 'productCosts', 'prod-1')));
+  // Customer-replies has no cost default: no picks -> denied...
+  await assertFails(getDoc(doc(repliesNoPicksDb(), 'productCosts', 'prod-1')));
+  // ...unless an explicit cost.view: true pick exists.
+  await assertSucceeds(getDoc(doc(repliesCostDb(), 'productCosts', 'prod-1')));
 });
 
 test('1.1.6: productCosts writes are owner/admin only, audited', async () => {
