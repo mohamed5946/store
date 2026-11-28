@@ -52,22 +52,26 @@ class _DashboardTab extends StatelessWidget {
   }
 }
 
-/// KPI grid + status breakdown, computed from EXISTING Firestore data
-/// only (sessions, orders, products, categories, attempts) via the
-/// pure [computeDashboardStats] helper. Each stream owns its loading
-/// state; the grid appears once its inputs arrive.
+/// KPI grid + status breakdown. Order KPIs come from the unified
+/// feed only (1.1.6 B3): booked orders + revenue on `amountDue`,
+/// realised = delivered + `cod_paid`, `cancelled`/`expired`
+/// excluded. Sessions/attempts keep their streams (not in the
+/// removal list). Each stream owns its loading state; the grid
+/// appears once its inputs arrive.
 class _DashboardKpis extends StatelessWidget {
   const _DashboardKpis();
 
   @override
   Widget build(BuildContext context) {
-    // 7b/8b: orders + products come from the cached unified feed,
-    // never the removed live listeners. Sessions/categories/attempts
-    // keep their streams (not in the removal list).
+    // 7b/8b: products come from the cached unified feed, never the
+    // removed live listeners. 1.1.6 B3: order KPIs come from the
+    // unified feed too (buildUnifiedFeed), not raw cached orders.
+    // Sessions/categories/attempts keep their streams (not in the
+    // removal list).
     return ValueListenableBuilder<StoreCacheSnapshot>(
       valueListenable: Backend.instance.syncSnapshot,
       builder: (context, snapshot, _) {
-        final orders = Backend.instance.cachedOrdersNewestFirst;
+        final feed = Backend.instance.unifiedFeed;
         final productsCount = Backend.instance.cachedProducts.length;
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: Backend.instance.sessionsStream(),
@@ -104,7 +108,7 @@ class _DashboardKpis extends StatelessWidget {
                     }).toList();
                     final stats = computeDashboardStats(
                       sessions: sessions,
-                      orders: orders,
+                      feed: feed,
                       productsCount: productsCount,
                       categoriesCount:
                           categoriesSnap.data?.docs.length ?? 0,
@@ -124,6 +128,19 @@ class _DashboardKpis extends StatelessWidget {
                                 Expanded(
                                     child: _StatCard('الإيرادات',
                                         stats.revenue,
+                                        suffix: ' ج.م')),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: _StatCard('طلبات محصّلة',
+                                        stats.realisedCount)),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                    child: _StatCard('إيراد محصّل',
+                                        stats.realisedRevenue,
                                         suffix: ' ج.م')),
                               ],
                             ),
@@ -375,7 +392,8 @@ class _RecentOrderRow extends StatelessWidget {
       title: Text((order['customerName'] ?? '') as String),
       subtitle: Text(
           '${order['customerPhone'] ?? ''} — ${Backend.orderStatusLabels[status] ?? status}'),
-      trailing: Text('${((order['total'] ?? 0) as num).toStringAsFixed(0)} ج.م'),
+      trailing: Text(
+          '${(((order['amountDue'] ?? order['total']) ?? 0) as num).toStringAsFixed(0)} ج.م'),
       onTap: () => _showOrderDetail(
           context, (order['id'] ?? '') as String, order),
     );

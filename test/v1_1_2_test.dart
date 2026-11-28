@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:storeadmin/core/dashboard_stats.dart';
 import 'package:storeadmin/core/homepage.dart';
+import 'package:storeadmin/core/projection.dart';
 import 'package:storeadmin/core/store_update.dart';
 import 'package:storeadmin/screens/storefront_preview.dart';
 import 'package:storeadmin/theme/store_design.dart';
@@ -329,6 +330,46 @@ void main() {
   group('dashboard stats from fixtures', () {
     test('counts, revenue ex-cancelled, funnel, today, abandoned', () {
       final now = DateTime(2026, 10, 30, 12, 0);
+      // 1.1.6 B3: order KPIs come from the unified feed (booked on
+      // amountDue, cancelled + expired excluded), not raw totals.
+      Map<String, dynamic> order(String id, String status, num total,
+          num amountDue, {String paymentStatus = 'cod_pending'}) {
+        return {
+          'clientOrderId': id,
+          'id': id,
+          'customerName': 'محمد',
+          'customerPhone': '01557887719',
+          'customerAddress': 'القاهرة',
+          'items': [
+            {
+              'productId': 'p1',
+              'name': 'لمبة',
+              'price': total,
+              'qty': 1,
+              'unitCost': 100
+            },
+          ],
+          'subtotal': total,
+          'total': total,
+          'deliveryFee': amountDue - total,
+          'amountDue': amountDue,
+          'status': status,
+          'paymentStatus': paymentStatus,
+          'createdAt': '2026-10-30T10:00:00',
+          'updatedAt': '2026-10-30T10:00:00',
+        };
+      }
+
+      final feed = buildUnifiedFeed(
+        manualSales: const [],
+        orders: [
+          order('o1', 'new', 500, 500),
+          order('o2', 'delivered', 1000, 1000,
+              paymentStatus: 'cod_paid'),
+          order('o3', 'cancelled', 2000, 2000),
+          order('o4', 'preparing', 300, 300),
+        ],
+      );
       final stats = computeDashboardStats(
         sessions: [
           {
@@ -342,12 +383,7 @@ void main() {
             'steps': ['home'],
           },
         ],
-        orders: [
-          {'total': 500, 'status': 'new'},
-          {'total': 1000, 'status': 'delivered'},
-          {'total': 2000, 'status': 'cancelled'},
-          {'total': 300, 'status': 'preparing'},
-        ],
+        feed: feed,
         productsCount: 6,
         categoriesCount: 3,
         attempts: [
@@ -360,8 +396,12 @@ void main() {
       expect(stats.visitsTotal, 2);
       expect(stats.visitsToday, 1);
       expect(stats.avgVisitSeconds, 90);
-      expect(stats.ordersCount, 4);
+      // Booked only: o1 + o2 + o4 = 3 orders, 1800 on amountDue;
+      // the cancelled 2000 is excluded from both.
+      expect(stats.ordersCount, 3);
       expect(stats.revenue, 1800);
+      expect(stats.realisedCount, 1);
+      expect(stats.realisedRevenue, 1000);
       expect(stats.statusCounts['cancelled'], 1);
       expect(stats.productsCount, 6);
       expect(stats.categoriesCount, 3);

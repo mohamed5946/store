@@ -1,8 +1,14 @@
 // Rich home-dashboard computation — pure, no Firebase, so it is
 // unit-testable without Firestore. Callers convert Firestore
-// Timestamps to DateTime before passing sessions in; orders carry
-// their raw 'total' + 'status' fields. Revenue counts every order
-// EXCEPT cancelled ones (a cancelled order is not money earned).
+// Timestamps to DateTime before passing sessions in.
+//
+// 1.1.6 (B3 fix): order KPIs come ONLY from the unified feed
+// ([buildUnifiedFeed] result) — never from raw cached orders. The
+// old path summed raw `total` (products only, no delivery fee) over
+// every non-cancelled order, including `expired`. The feed books on
+// `amountDue` (products + delivery fee), excludes `cancelled` and
+// `expired` from both measures, and realises delivered + `cod_paid`
+// only. There is exactly one revenue computation: this one.
 
 import 'analytics_steps.dart';
 
@@ -14,6 +20,8 @@ class DashboardStats {
     required this.funnelCounts,
     required this.ordersCount,
     required this.revenue,
+    required this.realisedCount,
+    required this.realisedRevenue,
     required this.statusCounts,
     required this.productsCount,
     required this.categoriesCount,
@@ -24,8 +32,16 @@ class DashboardStats {
   final int visitsToday;
   final int avgVisitSeconds;
   final Map<FunnelStep, int> funnelCounts;
+
+  /// Booked orders (unified feed): excludes cancelled + expired.
   final int ordersCount;
+
+  /// Booked revenue on `amountDue` (products + delivery fee).
   final double revenue;
+
+  /// Realised orders (delivered + `cod_paid`) and their revenue.
+  final int realisedCount;
+  final double realisedRevenue;
   final Map<String, int> statusCounts;
   final int productsCount;
   final int categoriesCount;
@@ -62,7 +78,7 @@ List<Map<String, dynamic>> lowStockProducts({
 
 DashboardStats computeDashboardStats({
   required List<Map<String, dynamic>> sessions,
-  required List<Map<String, dynamic>> orders,
+  required Map<String, dynamic> feed,
   required int productsCount,
   required int categoriesCount,
   required List<Map<String, dynamic>> attempts,
@@ -84,14 +100,14 @@ DashboardStats computeDashboardStats({
   final avgSeconds =
       sessions.isEmpty ? 0 : totalMs ~/ 1000 ~/ sessions.length;
 
-  var revenue = 0.0;
+  // Order KPIs straight from the unified feed — booked on amountDue,
+  // realised = delivered + cod_paid, cancelled/expired excluded.
+  // The status breakdown counts every projected sale by status
+  // (booked, realised and excluded alike).
   final statusCounts = <String, int>{};
-  for (final o in orders) {
-    final status = (o['status'] ?? 'new') as String;
+  for (final sale in (feed['sales'] as List? ?? [])) {
+    final status = ((sale as Map)['status'] ?? 'new') as String;
     statusCounts[status] = (statusCounts[status] ?? 0) + 1;
-    if (status != 'cancelled') {
-      revenue += ((o['total'] ?? 0) as num).toDouble();
-    }
   }
 
   final abandoned = attempts.where((a) {
@@ -105,8 +121,10 @@ DashboardStats computeDashboardStats({
     visitsToday: today,
     avgVisitSeconds: avgSeconds,
     funnelCounts: funnelCounts,
-    ordersCount: orders.length,
-    revenue: revenue,
+    ordersCount: (feed['bookedCount'] as num?)?.toInt() ?? 0,
+    revenue: (feed['bookedAmount'] as num?)?.toDouble() ?? 0,
+    realisedCount: (feed['realisedCount'] as num?)?.toInt() ?? 0,
+    realisedRevenue: (feed['realisedAmount'] as num?)?.toDouble() ?? 0,
     statusCounts: statusCounts,
     productsCount: productsCount,
     categoriesCount: categoriesCount,
