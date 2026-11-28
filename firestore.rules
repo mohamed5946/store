@@ -1483,8 +1483,10 @@ service cloud.firestore {
     // deploys. No member may write their own role, pages, or
     // actions — not even their own document. Get: a member reads
     // only their own document; the owner/admin read all (Team page).
-    // List: owner/admin (the team list). Delete: owner only, no
-    // audit entry required (removeTeamMember writes none today).
+    // List: owner/admin (the team list). Delete: owner only, WITH a
+    // delete-audit entry (M6, 1.1.6 fix round — removing a member
+    // revokes access, so it leaves a record like every other
+    // delete; removeTeamMember writes it via _auditedDelete).
     // Page hiding alone is not access control: the Team page states
     // this plainly — page permissions hide pages inside the app;
     // they do not block data access for old app versions. ----
@@ -1493,7 +1495,7 @@ service cloud.firestore {
       allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow update: if isOwner();
-      allow delete: if isOwner();
+      allow delete: if isOwner() && hasDeleteAudit('admins', uid);
     }
 
     // ---- Phone lookups: get-only by anyone (phone sign-in

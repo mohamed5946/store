@@ -2831,6 +2831,25 @@ test('1.1.6: only the owner writes admins docs', async () => {
   assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-new'))).data().role, 'sales-manager');
 });
 
+test('1.1.6 (M6): member removal needs a delete-audit entry', async () => {
+  // The owner creates two member docs to remove.
+  for (const id of ['member-del', 'member-del2']) {
+    await assertSucceeds(auditedSet(ownerDb(), OWNER_UID, {
+      collection: 'admins', docId: id,
+      data: { role: 'sales-manager', name: 'Doomed Member', email: `${id}@test.com` }, sensitive: {},
+    }));
+  }
+  // Owner delete WITH the delete-audit entry succeeds.
+  await assertSucceeds(deleteWithAudit(ownerDb(), OWNER_UID, 'admins', 'member-del'));
+  assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-del'))).exists(), false);
+  // Owner delete WITHOUT the audit entry is denied.
+  await assertFails(deleteDoc(doc(ownerDb(), 'admins', 'member-del2')));
+  assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-del2'))).exists(), true);
+  // An admin may not delete a member even with a delete-audit entry.
+  await assertFails(deleteWithAudit(adminDb(), ADMIN_UID, 'admins', 'member-del2'));
+  assert.equal((await getDoc(doc(adminDb(), 'admins', 'member-del2'))).exists(), true);
+});
+
 test('1.1.6: a legacy manager role is denied everywhere', async () => {
   const db = legacyDb();
   await assertFails(getDocs(collection(db, 'orders')));

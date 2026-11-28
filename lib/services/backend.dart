@@ -2650,6 +2650,17 @@ class Backend {
     final doc = await db.collection('admins').doc(uid).get();
     final phone = (doc.data()?['phone'] ?? '') as String;
     final normalized = normalizeEgyptPhone(phone);
+    // M6 (1.1.6 fix round): removing a member revokes access, so the
+    // removal is an audited delete (del_admins_<uid> entry, like
+    // every other delete) — the audit trail records who did it and
+    // when. The audited delete runs FIRST: if the rules deny it, the
+    // phone lookup must not be cleaned up ahead of it.
+    await _auditedDelete(
+      collection: 'admins',
+      docId: uid,
+      changedFields:
+          doc.data()?.keys.toList() ?? const ['role', 'email', 'name'],
+    );
     if (normalized != null) {
       try {
         await db.collection('phones').doc(phoneLookupKey(normalized)).delete();
@@ -2657,7 +2668,6 @@ class Backend {
         Diagnostics.instance.log('Team removal: phone lookup kept: $e');
       }
     }
-    await db.collection('admins').doc(uid).delete();
     Diagnostics.instance.log('Team member removed: $uid');
   }
 
