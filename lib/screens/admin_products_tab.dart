@@ -154,6 +154,15 @@ class _ProductsTabState extends State<_ProductsTab> {
     final desc = TextEditingController(text: existing?.description ?? '');
     final link = TextEditingController();
     var images = List<CloudinaryImage>.from(existing?.images ?? []);
+    // Specs (souqna shell v1, Q4): one label/value controller pair
+    // per row, max 10 rows. Rows with both fields empty are dropped
+    // on save; a half-filled row is an error.
+    var specRows = (existing?.specs ?? [])
+        .map((s) => (
+              label: TextEditingController(text: s['label'] ?? ''),
+              value: TextEditingController(text: s['value'] ?? ''),
+            ))
+        .toList();
     var categoryId = existing?.categoryId ?? '';
     var busy = false;
     var uploading = false;
@@ -194,6 +203,62 @@ class _ProductsTabState extends State<_ProductsTab> {
                       controller: desc,
                       onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(labelText: 'الوصف')),
+                  const SizedBox(height: 12),
+                  const Align(
+                    alignment: Alignment.centerRight,
+                    child: Text('المواصفات (اختياري — بحد أقصى 10)',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(height: 8),
+                  ...specRows.asMap().entries.map((entry) {
+                    final i = entry.key;
+                    final row = entry.value;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: row.label,
+                              onChanged: (_) => setState(() {}),
+                              decoration: const InputDecoration(
+                                  labelText: 'الاسم (مثال: البطارية)'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: row.value,
+                              onChanged: (_) => setState(() {}),
+                              decoration: const InputDecoration(
+                                  labelText: 'القيمة (مثال: 5000 مللي أمبير)'),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: 'حذف المواصفة',
+                            onPressed: () => setState(() {
+                              row.label.dispose();
+                              row.value.dispose();
+                              specRows.removeAt(i);
+                            }),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                  if (specRows.length < 10)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.add),
+                        label: const Text('إضافة مواصفة'),
+                        onPressed: () => setState(() => specRows.add((
+                              label: TextEditingController(),
+                              value: TextEditingController(),
+                            ))),
+                      ),
+                    ),
                   const SizedBox(height: 12),
                   const Align(
                     alignment: Alignment.centerRight,
@@ -401,6 +466,26 @@ class _ProductsTabState extends State<_ProductsTab> {
                         if (baseValue != null && baseValue == priceInt) {
                           baseValue = null;
                         }
+                        // Specs (souqna shell v1, Q4): max 10 pairs,
+                        // label 1–60 chars, value 1–120 chars.
+                        // A row with both fields empty is dropped.
+                        final specs = <Map<String, String>>[];
+                        for (final row in specRows) {
+                          final label = row.label.text.trim();
+                          final value = row.value.text.trim();
+                          if (label.isEmpty && value.isEmpty) continue;
+                          if (label.isEmpty || value.isEmpty) {
+                            setState(() => errorText =
+                                'كل مواصفة لازم يكون فيها اسم وقيمة');
+                            return;
+                          }
+                          if (label.length > 60 || value.length > 120) {
+                            setState(() => errorText =
+                                'اسم المواصفة لحد 60 حرف والقيمة لحد 120 حرف');
+                            return;
+                          }
+                          specs.add({'label': label, 'value': value});
+                        }
                         setState(() => busy = true);
                         try {
                           // Decision D4: a price below the recorded
@@ -455,6 +540,7 @@ class _ProductsTabState extends State<_ProductsTab> {
                               images: images,
                               basePrice: baseValue,
                               discountSetAt: existing?.discountSetAt,
+                              specs: specs,
                             ),
                             belowCostConfirmed: belowCostConfirmed,
                           );

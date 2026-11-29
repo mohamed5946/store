@@ -299,13 +299,17 @@ Future<void> _showOrderDetail(
                   StaggeredItem(index: 2, child: Text('الموبايل الاحتياطي: ${data['customerPhone2']}')),
                 if ((data['governorate'] as String?)?.isNotEmpty == true)
                   StaggeredItem(index: 3, child: Text('المحافظة: ${_draftGovernorateName(data['governorate'] as String)}')),
+                // City (souqna shell v1, Q8): read-only, next to the
+                // governorate and the address.
+                if ((data['city'] as String?)?.isNotEmpty == true)
+                  StaggeredItem(index: 4, child: Text('المدينة: ${data['city']}')),
                 if ((data['detailedAddress'] as String?)?.isNotEmpty == true)
-                  StaggeredItem(index: 4, child: Text('العنوان بالتفصيل: ${data['detailedAddress']}')),
-                StaggeredItem(index: 5, child: Text('العنوان: ${data['customerAddress'] ?? ''}')),
-                const StaggeredItem(index: 6, child: Divider()),
+                  StaggeredItem(index: 5, child: Text('العنوان بالتفصيل: ${data['detailedAddress']}')),
+                StaggeredItem(index: 6, child: Text('العنوان: ${data['customerAddress'] ?? ''}')),
+                const StaggeredItem(index: 7, child: Divider()),
                 for (var k = 0; k < items.length; k++)
                   StaggeredItem(
-                    index: 7 + k,
+                    index: 8 + k,
                     child: Text(Backend.invoiceItemLine(
                         items[k] as Map<String, dynamic>)),
                   ),
@@ -368,6 +372,8 @@ Future<void> _showOrderDetail(
                   'الموبايل الاحتياطي: ${data['customerPhone2']}',
                 if ((data['governorate'] as String?)?.isNotEmpty == true)
                   'المحافظة: ${_draftGovernorateName(data['governorate'] as String)}',
+                if ((data['city'] as String?)?.isNotEmpty == true)
+                  'المدينة: ${data['city']}',
                 'العنوان: ${data['customerAddress'] ?? ''}',
                 'الحالة: ${Backend.orderStatusLabels[status] ?? status}',
                 '---',
