@@ -148,9 +148,12 @@
 //     basePrice >= price); a fractional basePrice is denied.
 //   - attemptId (string, optional) is present on storefront orders,
 //     omitted on manual orders. Order key SIZE windows (CUT-1: the
-//     33-key hasOnly list is cut): old shape 22–26, new shape 25–30
+//     hasOnly allow-list is cut; the size windows are the bound):
+//     old shape 22–27, new shape 25–31
 //     (22 core + 3 money keys + optional operationId + optional
-//     attemptId); per-line keys 4 or 5. (Discount code REMOVED
+//     attemptId); per-line keys 4 or 5. The caps rose by exactly 1
+//     each for city (souqna shell v1, Q8 2026-11-29 — the fourth
+//     dual contact field; 26→27, 30→31). (Discount code REMOVED
 //     2026-11-27: the three legacy code keys
 //     discountCode/discountPercent/discountAmount are tolerated as
 //     junk keys inside the size windows, so orders created while
@@ -385,14 +388,15 @@ service cloud.firestore {
      * history; do not re-add without a design decision. */
 
     /* The full order shape (contract §3 + pricing Phase A dual-shape):
-     * size-bounded keys (CUT-1, 2026-11-27 — the 33-key hasOnly list
-     * is cut; the dual-shape size windows are the bound), field types
+     * size-bounded keys (CUT-1, 2026-11-27 — the hasOnly allow-list
+     * is cut; the dual-shape size windows 22–27 / 25–31 are the
+     * bound), field types
      * and ranges, lifecycle fields null, timestamps == request.time,
      * ids == the doc id, createdBy matching the source. Dual-shape:
      * an order may omit ALL THREE new money keys (saleSavings,
-     * deliveryFee, amountDue) — an old-shape order, valid at 22–26
+     * deliveryFee, amountDue) — an old-shape order, valid at 22–27
      * keys. An order carrying ANY ONE of the three must carry ALL
-     * THREE (new shape, 25–30 keys: 22 core + 3 money keys +
+     * THREE (new shape, 25–31 keys: 22 core + 3 money keys +
      * optional operationId + optional attemptId) with all new
      * invariants enforced. attemptId on its own (without the three
      * money keys) is denied. Per-line basePrice may be absent
@@ -403,11 +407,16 @@ service cloud.firestore {
      * created while the code existed stay updatable — new orders
      * omit them, which is why the old-shape core is 22 keys, not
      * 25. total == subtotal (no discount subtracted any more). Dual-shape contact (incomplete orders,
-     * 2026-11-27): either money shape may also carry customerPhone2
-     * (optional backup phone), governorate (stable ID) and
-     * detailedAddress — 0 to 3 extra keys (old shape 22–26 keys,
-     * new-money shape 25–30). customerAddress always carries the
-     * combined string. CUT-4/5/6/7 (checks reduction, 2026-11-27,
+     * 2026-11-27; city added for the souqna shell v1, Q8 2026-11-29):
+     * either money shape may also carry customerPhone2
+     * (optional backup phone), governorate (stable ID),
+     * detailedAddress and city — 0 to 4 extra keys (old shape
+     * 22–27 keys, new-money shape 25–31). customerAddress always
+     * carries the combined string. The two size caps each rose by
+     * exactly 1 for city (26→27, 30→31) — the fourth dual field is
+     * the only new key. City is optional in the rules (the
+     * checkout form requires it) so old orders without a city stay
+     * valid; the update rule never checks size anyway. CUT-4/5/6/7 (checks reduction, 2026-11-27,
      * owner-approved): the savings sum is cut (saleSavings only
      * type-checked); the fee check is gone (orderFeeOk REMOVED — the
      * fee is no longer rules-verified); the totals relations
@@ -426,12 +435,13 @@ service cloud.firestore {
       // d.operationId ERRORS when the field is absent and denies every
       // storefront order (bug found from firestore-debug.log, 2026-11-27).
       let opId = d.get('operationId', null);
-      return ((!hasMoney && keys.size() >= 22 && keys.size() <= 26 && !('attemptId' in d))
-          || (hasAllMoney && keys.size() >= 25 && keys.size() <= 30))
+      return ((!hasMoney && keys.size() >= 22 && keys.size() <= 27 && !('attemptId' in d))
+          || (hasAllMoney && keys.size() >= 25 && keys.size() <= 31))
         && (opId == null || opId is string)
         && (!('customerPhone2' in d) || d.customerPhone2 == null || d.customerPhone2 is string)
         && (!('governorate' in d) || d.governorate == null || (d.governorate is string && d.governorate.size() >= 1 && d.governorate.size() <= 50))
         && (!('detailedAddress' in d) || d.detailedAddress == null || (d.detailedAddress is string && d.detailedAddress.size() <= 500))
+        && (!('city' in d) || d.city == null || (d.city is string && d.city.size() >= 1 && d.city.size() <= 100))
         /* 'operationId' is optional (coordinator fix 2026-11-26):
          * the PC manual order stamps it on the order doc; the
          * storefront + Flutter orders have exactly the 22 core
@@ -494,6 +504,37 @@ service cloud.firestore {
       let d = request.resource.data;
       return !('basePrice' in d) || d.basePrice == null
         || (d.basePrice is int && d.basePrice >= d.price);
+    }
+
+    /* Product specs (souqna shell v1, Q4 2026-11-29): optional list
+     * of {label, value} pairs, max 10, label 1–60 chars, value
+     * 1–120 chars, both non-empty. The rules cannot loop, so the
+     * per-pair check is unrolled (same pattern as
+     * orderSubtotalOk). Applies to the merged document on update.
+     * The inStock refresh branch (productsRefreshOk) is exempt —
+     * it never touches specs. */
+    function productSpecOk(i) {
+      let s = request.resource.data.specs[i];
+      return s.keys().hasOnly(['label', 'value'])
+        && s.label is string && s.label.size() >= 1 && s.label.size() <= 60
+        && s.value is string && s.value.size() >= 1 && s.value.size() <= 120;
+    }
+
+    function productSpecsOk() {
+      let specs = request.resource.data.get('specs', null);
+      let n = specs == null ? 0 : specs.size();
+      return specs == null
+        || (specs is list && n <= 10
+          && (n <= 0 || productSpecOk(0))
+          && (n <= 1 || productSpecOk(1))
+          && (n <= 2 || productSpecOk(2))
+          && (n <= 3 || productSpecOk(3))
+          && (n <= 4 || productSpecOk(4))
+          && (n <= 5 || productSpecOk(5))
+          && (n <= 6 || productSpecOk(6))
+          && (n <= 7 || productSpecOk(7))
+          && (n <= 8 || productSpecOk(8))
+          && (n <= 9 || productSpecOk(9)));
     }
 
     /* Attempt-doc shape (pricing §11 / M21 + Phase C corrections
@@ -1147,6 +1188,7 @@ service cloud.firestore {
         && request.resource.data.price is int
         && request.resource.data.price > 0
         && productBasePriceOk()
+        && productSpecsOk()
         && hasAudit(request.resource.data.get('operationId', null), 'products', doc, changedCreate());
       // The products-rule inStock cross-check (productsInStockOk) is
       // DROPPED (contract §3 decision). The second branch is the
@@ -1159,6 +1201,7 @@ service cloud.firestore {
           && (!('price' in request.resource.data)
             || (request.resource.data.price is int && request.resource.data.price > 0))
           && productBasePriceOk()
+          && productSpecsOk()
           && hasAudit(request.resource.data.get('operationId', null), 'products', doc, changedUpdate()));
       allow delete: if isAdminOrManager() && hasDeleteAudit('products', doc);
     }
