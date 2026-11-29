@@ -1,238 +1,283 @@
-<!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light" data-shell-version="1.0.0">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>المتجر</title>
-  <meta name="description" content="اطلب دلوقتي وادفع عند الاستلام" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://res.cloudinary.com; connect-src 'self' https://firestore.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://www.google-analytics.com https://www.googletagmanager.com; frame-src 'none'; object-src 'none'; base-uri 'self'" />
-  <meta property="og:title" content="المتجر" />
-  <meta property="og:description" content="الدفع عند الاستلام — ادفع لما طلبك يوصلك" />
-  <link rel="preload" href="fonts/tajawal-arabic-400.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="fonts/tajawal-arabic-700.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="styles.css" />
-  <script src="firebase-config.js"></script>
-</head>
-<body>
-  <!-- Preview stamp (templates): shown only on ?preview= renders;
-       filled by the shell. Hidden on the live site. -->
-  <div class="preview-stamp" id="previewStamp" hidden></div>
-
-  <div class="ambient" aria-hidden="true">
-    <span class="orb orb-1"></span>
-    <span class="orb orb-2"></span>
-    <span class="orb orb-3"></span>
-  </div>
-
-  <div class="announce" id="announce" hidden></div>
-
-  <header class="topbar glass" id="topbar">
-    <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="المتجر">
-        <span class="brand-mark" id="brandMark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M2 12h4l2-6 4 12 2-6h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <span class="brand-text">
-          <strong id="brandName">المتجر</strong>
-          <small id="brandTag">تسوق</small>
-        </span>
-      </a>
-
-      <nav class="nav-links" aria-label="القائمة الرئيسية">
-        <a href="#categories">الأقسام</a>
-        <a href="#featured">الأكثر مبيعاً</a>
-        <a href="#offers">العروض</a>
-        <a href="#about">عن المتجر</a>
-        <a href="#contact">تواصل معنا</a>
-      </nav>
-
-      <div class="nav-actions">
-        <button class="icon-btn" id="searchToggle" aria-label="بحث">
-          <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-        <button class="icon-btn" id="themeToggle" aria-label="تبديل الوضع">
-          <svg class="icon-moon" viewBox="0 0 24 24" width="20" height="20"><path d="M21 13A9 9 0 1111 3a7 7 0 0010 10z" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-          <svg class="icon-sun" viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-        <button class="cart-btn" id="cartToggle" aria-label="السلة">
-          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 4h2l2.4 11.2a1 1 0 001 .8h9.2a1 1 0 001-.8L21 8H6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="9" cy="20" r="1.4" fill="currentColor"/><circle cx="18" cy="20" r="1.4" fill="currentColor"/></svg>
-          <span class="cart-count" id="cartCount">0</span>
-        </button>
-      </div>
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <title>سوقنا — متجر إلكتروني | الدفع عند الاستلام</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Preview stamp: shown only on ?preview= renders; filled by
+         the shell (showPreviewStamp). Hidden on the live site. -->
+    <div class="preview-stamp" id="previewStamp" hidden></div>
+    <!-- Preview closed: the only thing a closed/unknown ?preview=
+         slug shows — body.preview-closed hides header/main/footer. -->
+    <div id="previewClosed" class="preview-closed-screen" hidden>
+      <h2>المعاينة مغلقة</h2>
+      <p>انتهت صلاحية رابط المعاينة ده.</p>
     </div>
-    <div class="search-bar" id="searchBar">
-      <div class="container">
-        <input type="search" id="searchInput" placeholder="ابحث عن سماعة، شاحن، باور بانك..." aria-label="بحث" />
-      </div>
+
+    <!-- Template root: hidden by default. In template mode (pointer
+         or ?preview= naming a gateway template) the Souqna chrome
+         hides (body.template-mode) and this container shows: its
+         [data-mount] sections are the mounts bundle-gateway.js /
+         injectBundle expect (same mount names as the old shell).
+         The classic wrap clears these mounts and injects its own
+         full layout here instead. -->
+    <div id="templateRoot" hidden>
+      <main id="templateMain">
+        <section data-mount="hero"></section>
+        <section data-mount="marquee"></section>
+        <section data-mount="categories"></section>
+        <section data-mount="featured">
+          <div data-mount="products"></div>
+        </section>
+        <section data-mount="offers"></section>
+        <section data-mount="delivery"></section>
+        <section data-mount="contact"></section>
+        <section data-mount="about"></section>
+      </main>
     </div>
-  </header>
 
-  <main id="top">
-    <section class="hero container" data-mount="hero">
-      <div class="hero-copy reveal">
-        <span class="eyebrow">مجموعة جديدة — 2026</span>
-        <h1><span id="heroTitleLine">نبض التكنولوجيا</span><br /><span class="accent" id="heroAccentLine">في كل تفصيلة</span></h1>
-        <p id="heroSubtitle">سماعات، شواحن، باور بانك وإكسسوارات مختارة بعناية، بجودة تستحق ثقتك وتوصيل يصلك لباب البيت.</p>
-        <div class="hero-cta">
-          <a href="#featured" class="btn btn-primary">تسوق الآن</a>
-          <a href="#categories" class="btn btn-ghost">استعرض الأقسام</a>
-        </div>
-        <ul class="hero-stats" id="heroStats"></ul>
-      </div>
-
-      <div class="hero-visual reveal" aria-hidden="true">
-        <div class="glass hero-card">
-          <div class="hero-media" id="heroMedia" hidden></div>
-          <div class="pulse-ring"></div>
-          <svg class="hero-earbud" id="heroEarbuds" viewBox="0 0 200 200">
-            <defs>
-              <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stop-color="var(--accent-2)" />
-                <stop offset="1" stop-color="var(--accent)" />
-              </linearGradient>
-            </defs>
-            <path d="M70 40c-20 0-34 16-34 36v50c0 18 14 34 34 34" fill="none" stroke="url(#g1)" stroke-width="10" stroke-linecap="round"/>
-            <rect x="60" y="112" width="34" height="56" rx="17" fill="url(#g1)" />
-            <path d="M130 40c20 0 34 16 34 36v50c0 18-14 34-34 34" fill="none" stroke="url(#g1)" stroke-width="10" stroke-linecap="round" opacity=".6"/>
-            <rect x="106" y="112" width="34" height="56" rx="17" fill="url(#g1)" opacity=".6"/>
-          </svg>
-          <div class="float-chip chip-a">شحن سريع 65W</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="container marquee" id="marqueeSection" data-mount="marquee" aria-hidden="true">
-      <div class="marquee-track" id="marqueeTrack"></div>
-    </section>
-
-    <section id="categories" class="container section" data-mount="categories">
-      <header class="section-head reveal">
-        <h2>تسوق حسب القسم</h2>
-        <p>كل ما يحتاجه جهازك في مكان واحد</p>
-      </header>
-      <div class="categories-grid" id="categoriesGrid"></div>
-    </section>
-
-    <section id="featured" class="container section" data-mount="featured">
-      <header class="section-head reveal">
-        <h2>الأكثر مبيعاً</h2>
-        <div class="filter-pills" id="filterPills" role="tablist"></div>
-        <div class="filter-controls">
-          <label class="filter-field"><span>السعر من</span><input id="priceMin" type="number" min="0" inputmode="numeric" placeholder="0" /></label>
-          <label class="filter-field"><span>إلى</span><input id="priceMax" type="number" min="0" inputmode="numeric" placeholder="الأعلى" /></label>
-          <label class="filter-field"><span>ترتيب</span><select id="sortSelect">
-            <option value="none">الافتراضي</option>
-            <option value="price-asc">السعر: من الأقل للأعلى</option>
-            <option value="price-desc">السعر: من الأعلى للأقل</option>
-          </select></label>
-        </div>
-      </header>
-      <div id="featuredSpot"></div>
-      <!-- Products mount lives inside the featured section in the
-           shell DOM (the grid belongs under the featured header);
-           the loader preserves nested mounts on injection. -->
-      <div data-mount="products">
-        <div class="products-grid" id="productsGrid"></div>
-        <div class="grid-more" id="gridMoreWrap"></div>
-      </div>
-    </section>
-
-    <section id="offers" class="container section" data-mount="offers">
-      <div id="promoWrap"></div>
-    </section>
-
-    <section id="delivery" class="container section" data-mount="delivery">
-      <div id="deliveryWrap"></div>
-    </section>
-
-    <section id="contact" class="container section" data-mount="contact">
-      <header class="section-head reveal">
-        <h2>تواصل معنا</h2>
-        <p>عندك شكوى أو اقتراح؟ ابعتهالنا.</p>
-      </header>
-      <div class="glass contact-card">
-        <form id="fbForm" novalidate>
-          <div class="fb-row">
-            <label class="field"><span>الاسم</span><input id="fbName" type="text" autocomplete="name" name="name" maxlength="100" placeholder="اسمك" /></label>
-            <label class="field"><span>الإيميل</span><input id="fbEmail" type="email" dir="ltr" autocomplete="email" name="email" style="text-align:right" maxlength="100" placeholder="example@mail.com" /></label>
-          </div>
-          <label class="field"><span>رقم الموبايل</span><input id="fbPhone" type="tel" dir="ltr" autocomplete="tel" name="phone" maxlength="20" placeholder="01xxxxxxxxx" /></label>
-          <label class="field"><span>الشكوى</span><textarea id="fbMessage" rows="4" name="message" placeholder="اكتب شكواك هنا (من 10 لـ 2000 حرف)"></textarea></label>
-          <button class="btn btn-primary" id="fbSubmit" type="submit">إرسال</button>
-          <p class="fb-result" id="fbResult" hidden></p>
+    <header class="site">
+      <div class="header-main">
+        <a class="logo" href="#" id="logoHome" aria-label="سوقنا — الصفحة الرئيسية">
+          <span class="logo-name" id="brandName">سوق<em>نا</em></span>
+          <span class="logo-tag">كل اللي تحتاجه، في مكان واحد</span>
+        </a>
+        <button class="deliver-to" type="button" id="deliverBtn">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z"/></svg>
+          <span><small>التوصيل إلى</small><strong>مصر</strong></span>
+        </button>
+        <form class="searchbar" id="searchForm" role="search">
+          <input type="search" id="searchInput" placeholder="ابحث عن منتج… سماعات، خلاط، حذاء رياضي" aria-label="ابحث في سوقنا" />
+          <button type="submit" aria-label="بحث">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+          </button>
         </form>
+        <nav class="header-links" aria-label="روابط الحساب">
+          <button class="hlink cart-btn" type="button" id="cartBtn" aria-label="سلة التسوق">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7.16 14h9.69c.75 0 1.41-.41 1.75-1.03L21.7 5.5A1 1 0 0 0 20.8 4H5.21L4.27.68A1 1 0 0 0 3.3 0H1v2h1.7l3.6 12.59L5.24 17A2 2 0 0 0 7.2 19h12.3v-2H7.42a.25.25 0 0 1-.24-.33z"/></svg>
+            <span class="cart-count" id="cartCount">0</span>
+            <strong class="hide-sm">السلة</strong>
+          </button>
+        </nav>
       </div>
-    </section>
+      <div class="subnav">
+        <div class="wrap" id="catNav" role="navigation" aria-label="أقسام المتجر"></div>
+      </div>
+    </header>
 
-    <section id="about" class="container section about reveal" data-mount="about">
-      <div class="glass about-card">
-        <h2 id="aboutTitle">لماذا المتجر؟</h2>
-        <div class="features">
-          <div class="feature"><span>🚚</span><h3>الدفع عند الاستلام</h3><p>ادفع كاش لما طلبك يوصلك لحد البيت.</p></div>
-          <div class="feature"><span>🛍️</span><h3>تشكيلة متجددة</h3><p id="aboutCatalog">منتجات وأقسام بتتحدث من البرنامج.</p></div>
-          <div class="feature"><span>⚡</span><h3>اطلب في خطوتين</h3><p>بياناتك، مراجعة، وتأكيد — وطلبك يتحرك.</p></div>
+    <main>
+      <!-- ===== Home view ===== -->
+      <div id="view-home">
+        <div class="wrap">
+
+          <section class="block" id="dealsSection">
+            <div class="section-head">
+              <h2>عروض <span class="accent">اليوم</span></h2>
+              <button class="link-btn" type="button" id="allDealsBtn">شوف كل العروض</button>
+            </div>
+            <div class="grid" id="dealsGrid" data-stagger></div>
+          </section>
+
+          <section class="block">
+            <div class="section-head">
+              <h2 id="gridTitle">كل المنتجات</h2>
+              <label class="sortbox">ترتيب حسب
+                <span class="themed-select" data-dropdown="sort">
+                  <button type="button" class="themed-select-btn" aria-haspopup="listbox" aria-expanded="false"><span class="themed-select-value">الأكثر شعبية</span><span class="themed-select-caret">▾</span></button>
+                  <ul class="themed-select-list" role="listbox" hidden>
+                    <li role="option" data-value="featured" aria-selected="true">الأكثر شعبية</li>
+                    <li role="option" data-value="price-asc">السعر: من الأقل للأعلى</li>
+                    <li role="option" data-value="price-desc">السعر: من الأعلى للأقل</li>
+                    <li role="option" data-value="discount">أكبر خصم</li>
+                  </ul>
+                  <input type="hidden" id="sortSelect" value="featured" />
+                </span>
+              </label>
+            </div>
+            <div class="grid" id="productGrid" data-stagger></div>
+            <div class="empty-state hidden" id="noResults">
+              <h3>لا توجد نتائج مطابقة</h3>
+              <p>جرّب كلمة بحث مختلفة أو تصفّح قسم آخر.</p>
+              <button class="btn btn-primary" type="button" id="resetFiltersBtn">عرض كل المنتجات</button>
+            </div>
+          </section>
         </div>
       </div>
-    </section>
-  </main>
 
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div>
-        <strong class="brand-footer" id="footerBrand">المتجر</strong>
-        <p id="footerTag">الدفع عند الاستلام — ادفع لما طلبك يوصلك</p>
+      <!-- ===== Product detail view ===== -->
+      <div id="view-product" class="hidden">
+        <div class="wrap" style="padding-top:18px">
+          <button class="back-link" type="button" data-go="home">‹ رجوع للمتجر</button>
+          <div class="detail" id="productDetail"></div>
+          <section class="block">
+            <div class="section-head"><h2>منتجات قد تعجبك</h2></div>
+            <div class="grid" id="relatedGrid" data-stagger></div>
+          </section>
+        </div>
       </div>
-      <div class="footer-links">
-        <a href="#categories">الأقسام</a>
-        <a href="#featured">المنتجات</a>
-        <a href="#about">عن المتجر</a>
-        <a href="#contact">تواصل معنا</a>
-        <a href="#contact" id="footerFeedbackLink">عندك ملاحظة؟ قلّنا رأيك</a>
+
+      <!-- ===== Cart view ===== -->
+      <div id="view-cart" class="hidden">
+        <div class="wrap">
+          <h2 class="page-title">سلة التسوق</h2>
+          <div class="two-col">
+            <div class="panel" id="cartPanel"></div>
+            <div class="panel" id="cartSummary"></div>
+          </div>
+        </div>
       </div>
-    </div>
-    <p class="copy">© <span id="year"></span> <span id="copyBrand">المتجر</span>. جميع الحقوق محفوظة.</p>
-  </footer>
 
-  <aside class="cart-drawer glass" id="cartDrawer" aria-hidden="true">
-    <div class="drawer-head">
-      <h3>السلة</h3>
-      <button class="icon-btn" id="cartClose" aria-label="إغلاق">✕</button>
-    </div>
-    <div class="cart-items" id="cartItems"></div>
-    <div class="cart-foot">
-      <div class="row"><span>الإجمالي</span><strong id="cartTotal">0 ج.م</strong></div>
-      <button class="btn btn-primary btn-block" id="checkoutBtn">إتمام الطلب</button>
-    </div>
-  </aside>
-  <div class="scrim" id="scrim"></div>
-
-  <div class="modal" id="modal" aria-hidden="true">
-    <div class="modal-sheet glass" id="modalSheet"></div>
-  </div>
-
-  <div class="journey" id="journey" aria-hidden="true">
-    <p class="j-title">طلبك اتأكد واتحرك!</p>
-    <div class="j-road">
-      <div class="j-progress"></div>
-      <div class="j-van">
-        <svg viewBox="0 0 120 64" width="110" height="58" aria-hidden="true">
-          <rect x="4" y="12" width="62" height="36" rx="4" fill="#ffffff" stroke="rgba(20,30,45,.15)"/>
-          <rect x="66" y="24" width="34" height="24" rx="4" fill="#eef2f5" stroke="rgba(20,30,45,.15)"/>
-          <rect x="72" y="28" width="16" height="12" rx="2" style="fill:var(--accent)"/>
-          <rect x="14" y="20" width="26" height="16" rx="2" style="fill:var(--accent-2)"/>
-          <circle class="wheel" cx="24" cy="50" r="8" fill="#1b2430" stroke="#5b6878" stroke-width="2"/>
-          <circle class="wheel" cx="84" cy="50" r="8" fill="#1b2430" stroke="#5b6878" stroke-width="2"/>
-        </svg>
+      <!-- ===== Checkout view ===== -->
+      <div id="view-checkout" class="hidden">
+        <div class="wrap">
+          <h2 class="page-title">إتمام الطلب</h2>
+          <div class="two-col">
+            <div>
+              <div class="panel" style="margin-bottom:16px">
+                <h3>بيانات التوصيل</h3>
+                <form id="checkoutForm" novalidate>
+                  <div class="form-grid">
+                    <div class="field" data-field="name">
+                      <label for="fName">الاسم بالكامل</label>
+                      <input id="fName" type="text" autocomplete="name" placeholder="مثال: محمد أحمد" />
+                      <div class="err">من فضلك اكتب الاسم بالكامل.</div>
+                    </div>
+                    <div class="field" data-field="phone">
+                      <label for="fPhone">رقم الموبايل</label>
+                      <input id="fPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx" />
+                      <div class="err">اكتب رقم موبايل مصري صحيح من 11 رقم يبدأ بـ 01.</div>
+                    </div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field" data-field="phone2">
+                      <label for="fPhone2">رقم موبايل احتياطي (اختياري)</label>
+                      <input id="fPhone2" type="tel" inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx" />
+                      <div class="err">اكتب رقم موبايل مصري صحيح من 11 رقم يبدأ بـ 01.</div>
+                    </div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field" data-field="gov">
+                      <label for="fGov">المحافظة</label>
+                      <span class="themed-select" data-dropdown="gov">
+                        <button type="button" class="themed-select-btn" aria-haspopup="listbox" aria-expanded="false"><span class="themed-select-value">— اختر المحافظة —</span><span class="themed-select-caret">▾</span></button>
+                        <ul class="themed-select-list" role="listbox" hidden></ul>
+                        <input type="hidden" id="fGov" value="" />
+                      </span>
+                      <div class="err">من فضلك اختر المحافظة.</div>
+                    </div>
+                    <div class="field" data-field="city">
+                      <label for="fCity">المدينة / المنطقة</label>
+                      <input id="fCity" type="text" placeholder="مثال: مدينة نصر" />
+                      <div class="err">من فضلك اكتب المدينة أو المنطقة.</div>
+                    </div>
+                  </div>
+                  <div class="field" data-field="address">
+                    <label for="fAddress">العنوان بالتفصيل</label>
+                    <textarea id="fAddress" rows="2" placeholder="اسم الشارع، رقم العمارة، الدور، الشقة، وأي علامة مميزة"></textarea>
+                    <div class="err">من فضلك اكتب العنوان بالتفصيل عشان المندوب يوصلك بسهولة.</div>
+                  </div>
+                  <div class="field">
+                    <label for="fNotes">ملاحظات للمندوب (اختياري)</label>
+                    <input id="fNotes" type="text" placeholder="مثال: الاتصال قبل الوصول" />
+                  </div>
+                </form>
+              </div>
+              <div class="panel">
+                <h3>طريقة الدفع</h3>
+                <div class="pay-method">
+                  <svg viewBox="0 0 24 24"><path d="M21 7H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1zm-9 7.5A2.5 2.5 0 1 1 14.5 12 2.5 2.5 0 0 1 12 14.5zM4.5 9.25A1.75 1.75 0 1 1 6.25 11 1.75 1.75 0 0 1 4.5 9.25zm15 5.5A1.75 1.75 0 1 1 21.25 13 1.75 1.75 0 0 1 19.5 14.75z" transform="translate(-1 0)"/></svg>
+                  <div>
+                    <strong>الدفع عند الاستلام — كاش</strong>
+                    <p>ادفع قيمة الطلب والشحن للمندوب عند وصول طلبك. الدفع عند الاستلام هو الطريقة الوحيدة المتاحة: لا يوجد دفع بالبطاقة ولا تقسيط.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="panel" id="checkoutSummary"></div>
+          </div>
+        </div>
       </div>
+
+      <!-- ===== Success view ===== -->
+      <div id="view-success" class="hidden">
+        <div class="wrap" style="padding-top:22px">
+          <div class="panel success-box">
+            <div class="check"><svg viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></div>
+            <h2>تم استلام طلبك بنجاح</h2>
+            <p class="order-no" id="successOrderNo"></p>
+            <p id="successText" style="color:var(--ink2); max-width:520px; margin:8px auto 4px"></p>
+            <p style="color:var(--ink2)">الدفع كاش عند الاستلام. هنتصل بيك على رقم الموبايل لتأكيد الطلب قبل الشحن.</p>
+            <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:18px">
+              <button class="btn btn-primary" type="button" data-go="home">متابعة التسوق</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+
+    <footer class="site">
+      <div class="wrap">
+        <div class="cols">
+          <div>
+            <h4>عن سوقنا</h4>
+            <ul>
+              <li>متجر إلكتروني مصري عام — منتجات من كل الأقسام</li>
+              <li>أسعار منافسة وعروض يومية</li>
+              <li>توصيل لكل المحافظات</li>
+            </ul>
+          </div>
+          <div>
+            <h4>خدمة العملاء</h4>
+            <ul>
+              <li>استرجاع واستبدال خلال 14 يوم</li>
+              <li>الدعم متاح يوميًا من 9 صباحًا لـ 11 مساءً</li>
+            </ul>
+          </div>
+          <div>
+            <h4>الدفع والشحن</h4>
+            <ul>
+              <li>الدفع عند الاستلام — كاش فقط</li>
+              <li>لا يوجد دفع بالبطاقة أو تقسيط</li>
+              <li data-footer-line="free-shipping" hidden></li>
+              <li data-footer-line="shipping-fee" hidden></li>
+            </ul>
+          </div>
+        </div>
+        <div class="bottom">
+          <span>© 2026 <span id="footerBrand">سوقنا</span> — جميع الحقوق محفوظة</span>
+          <a id="diagnosticsLink" href="#">التشخيص</a>
+          <span>الدفع عند الاستلام في كل الطلبات</span>
+        </div>
+      </div>
+    </footer>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+
+    <div id="diagnosticsPanel" hidden>
+      <div class="diag-head">
+        <strong>التشخيص</strong>
+        <span class="diag-actions">
+          <button type="button" data-diagnostics-download>تنزيل</button>
+          <button type="button" data-diagnostics-clear>مسح</button>
+          <button type="button" data-diagnostics-close>إغلاق</button>
+        </span>
+      </div>
+      <pre data-diagnostics-body></pre>
     </div>
-    <p class="j-sub">العربية ماشية لحد ما توصل لآخر الطريق…</p>
-    <button class="btn btn-ghost" id="jSkip">تخطي</button>
-  </div>
-
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-
-  <!-- Bundle gateway (templates): pure validation, loaded before app.js. -->
-  <script src="bundle-gateway.js"></script>
-  <script type="module" src="app.js"></script>
-</body>
+    <div id="diagnosticsOverlay" hidden></div>
+    <script src="firebase-config.js"></script>
+    <script src="diagnostics.js"></script>
+    <script src="bundle-gateway.js"></script>
+    <script type="module" src="app.js"></script>
+    <script src="souqna-adapter.js" defer></script>
+  </body>
 </html>

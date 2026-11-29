@@ -688,7 +688,7 @@ test('No-functions: an anonymous order reserving MORE than available is rejected
  * satisfied. All three OLD verdicts (denied) are REPLACED by the
  * new rules, not weakened: the rules themselves changed. The size
  * bound is pinned instead: an order with 26 extra junk keys (48
- * total, above the old-shape 22–26 window) is still denied
+ * total, above the old-shape 22–27 window) is still denied
  * (order-bad-6). Backstop for the tolerated values: the totals
  * and the absurd qty are the numbers the owner reviews on every
  * order, and a junk key carries no meaning. bad-3 carries NO
@@ -724,19 +724,112 @@ test('No-functions: bad-shape orders are rejected (missing address, short phone,
   const bad4 = (await getDoc(doc(adminDb(), 'orders', 'order-bad-4'))).data();
   assert.equal(bad4.total, 999);
   assert.equal(bad4.subtotal, 300);
-  // CUT-1: one extra field now PASSES (size window 22–26) — the
+  // CUT-1: one extra field now PASSES (size window 22–27) — the
   // order creates and reserves prod-4 (1 -> 2).
   await assertSucceeds(rawOrderBatch(db, { ...base, orderId: 'order-bad-5', reserved: 1, overrides: { extraField: 1 } }));
   const bad5 = (await getDoc(doc(adminDb(), 'orders', 'order-bad-5'))).data();
   assert.equal(bad5.total, 300);
   assert.equal(bad5.extraField, 1);
   // CUT-1: the size bound still holds — 26 extra junk keys (48
-  // total) exceed the old-shape 22–26 window and are denied.
+  // total) exceed the old-shape 22–27 window and are denied.
   await assertFails(rawOrderBatch(db, { ...base, orderId: 'order-bad-6', overrides: Object.fromEntries(Array.from({ length: 26 }, (_, i) => ['junk' + i, 1])) }));
   for (const id of ['order-bad-1', 'order-bad-2', 'order-bad-6']) {
     assert.equal((await getDoc(doc(adminDb(), 'orders', id))).exists(), false);
   }
   assert.equal((await getDoc(doc(adminDb(), 'inventory', 'prod-4'))).data().reserved, 2);
+});
+
+/* Souqna shell v1 (2026-11-29, Q8): a full-shape order carrying
+ * all four dual contact fields (customerPhone2 + governorate +
+ * detailedAddress + city) passes orderShapeOk — 22 core + 4 dual
+ * = 26 keys, inside the old-shape 22–27 window. skipInventory
+ * keeps prod-4's reserved chain untouched. */
+test('Souqna v1: a full-shape order with city + phone2 + governorate + detailedAddress passes', async () => {
+  const db = anonDb();
+  const base = {
+    productId: 'prod-4', productName: 'جراب موبايل', price: 300,
+    qty: 1, stock: 20, reserved: 0,
+  };
+  await assertSucceeds(rawOrderBatch(db, {
+    ...base, orderId: 'order-city-1', skipInventory: true,
+    overrides: {
+      customerPhone2: '01123456789',
+      governorate: 'cairo',
+      detailedAddress: 'شارع التحرير، عمارة ٥، شقة ٣',
+      city: 'القاهرة',
+    },
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-city-1'))).data();
+  assert.equal(order.city, 'القاهرة');
+  assert.equal(order.customerPhone2, '01123456789');
+  assert.equal(order.governorate, 'cairo');
+  assert.equal(order.detailedAddress, 'شارع التحرير، عمارة ٥، شقة ٣');
+});
+
+/* Souqna v1 (Q8): the city field itself is validated — an empty
+ * city and a 101-char city are both denied. */
+test('Souqna v1: an order with an empty or over-long city is rejected', async () => {
+  const db = anonDb();
+  const base = {
+    productId: 'prod-4', productName: 'جراب موبايل', price: 300,
+    qty: 1, stock: 20, reserved: 0,
+  };
+  await assertFails(rawOrderBatch(db, {
+    ...base, orderId: 'order-city-2', skipInventory: true,
+    overrides: { city: '' },
+  }));
+  await assertFails(rawOrderBatch(db, {
+    ...base, orderId: 'order-city-3', skipInventory: true,
+    overrides: { city: 'م'.repeat(101) },
+  }));
+  for (const id of ['order-city-2', 'order-city-3']) {
+    assert.equal((await getDoc(doc(adminDb(), 'orders', id))).exists(), false);
+  }
+});
+
+/* Souqna v1 (Q8): the key-size caps each rose by exactly 1 for
+ * city — old shape 22–27, new-money 25–31. A 27-key old-shape
+ * order (22 core + 5 junk) still passes; a 28-key one is denied. */
+test('Souqna v1: the old-shape key cap is 27 (22 core + 5 junk passes, + 6 junk fails)', async () => {
+  const db = anonDb();
+  const base = {
+    productId: 'prod-4', productName: 'جراب موبايل', price: 300,
+    qty: 1, stock: 20, reserved: 0,
+  };
+  await assertSucceeds(rawOrderBatch(db, {
+    ...base, orderId: 'order-cap-1', skipInventory: true,
+    overrides: Object.fromEntries(Array.from({ length: 5 }, (_, i) => ['junk' + i, 1])),
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cap-1'))).data().junk4, 1);
+  await assertFails(rawOrderBatch(db, {
+    ...base, orderId: 'order-cap-2', skipInventory: true,
+    overrides: Object.fromEntries(Array.from({ length: 6 }, (_, i) => ['junk' + i, 1])),
+  }));
+  assert.equal((await getDoc(doc(adminDb(), 'orders', 'order-cap-2'))).exists(), false);
+});
+
+/* Souqna v1 (Q8): a full new-money order (3 money keys + all 4
+ * dual fields + attemptId = 30 keys) passes the 25–31 window. */
+test('Souqna v1: a full new-money order with city passes (30 keys, inside 25–31)', async () => {
+  const db = anonDb();
+  const base = {
+    productId: 'prod-4', productName: 'جراب موبايل', price: 300,
+    qty: 1, stock: 20, reserved: 0,
+  };
+  await assertSucceeds(rawOrderBatch(db, {
+    ...base, orderId: 'order-city-4', skipInventory: true,
+    overrides: {
+      saleSavings: 0, deliveryFee: 30, amountDue: 330,
+      customerPhone2: '01123456789',
+      governorate: 'cairo',
+      detailedAddress: 'شارع التحرير، عمارة ٥، شقة ٣',
+      city: 'الجيزة',
+      attemptId: 'a-city-4',
+    },
+  }));
+  const order = (await getDoc(doc(adminDb(), 'orders', 'order-city-4'))).data();
+  assert.equal(order.city, 'الجيزة');
+  assert.equal(order.amountDue, 330);
 });
 
 // Discount code REMOVED 2026-11-27: this was the valid-code test.
@@ -1255,12 +1348,16 @@ test('Phase 2: a manager may edit products and orders, but not settings', async 
   }));
 });
 
-/* ---------- templates: public reads only the ACTIVE one ---------- */
+/* ---------- templates: registry docs are public in ANY status ----------
+ * (2026-11-27 preview fix — was "only the ACTIVE one"): the storefront
+ * reads the registry anonymously for previews, so a draft doc must be
+ * readable too; the old draft-denial silently broke every preview.
+ * List stays admin-only. ---------- */
 
-test('Phase 2: anonymous reads the active template, never a draft, never a list', async () => {
+test('Phase 2: anonymous reads a template registry doc in any status, never a list', async () => {
   const db = anonDb();
   await assertSucceeds(getDoc(doc(db, 'templates', 'tpl-live')));
-  await assertFails(getDoc(doc(db, 'templates', 'tpl-draft')));
+  await assertSucceeds(getDoc(doc(db, 'templates', 'tpl-draft')));
   await assertFails(getDocs(collection(db, 'templates')));
 });
 
@@ -1379,6 +1476,54 @@ test('Pricing A (1.1.2 regression): an edit WITHOUT a sale price keeps the store
   const data = (await getDoc(doc(db, 'products', 'prod-sale'))).data();
   assert.equal(data.price, 320);
   assert.equal(data.basePrice, 500);
+});
+
+/* Souqna shell v1 (2026-11-29, Q4): product specs — an optional
+ * list of {label, value} pairs, max 10, label 1–60 chars, value
+ * 1–120 chars. A valid specs list saves on an admin product
+ * update; 11 pairs, an empty label, and a 121-char value are all
+ * denied, and the stored specs stay untouched after each denial.
+ * specs is not a sensitive field, so the audit records no value
+ * for it (sensitive: {}). */
+test('Souqna v1: an admin product save with valid specs passes', async () => {
+  const db = adminDb();
+  const specs = [
+    { label: 'البطارية', value: '5000 مللي أمبير' },
+    { label: 'الاتصال', value: 'بلوتوث 5.3' },
+  ];
+  await assertSucceeds(auditedSet(db, ADMIN_UID, {
+    collection: 'products', docId: 'prod-sale',
+    data: { specs }, sensitive: {},
+  }));
+  assert.deepEqual((await getDoc(doc(db, 'products', 'prod-sale'))).data().specs, specs);
+});
+
+test('Souqna v1: an admin product save with 11 specs pairs is denied', async () => {
+  const db = adminDb();
+  const specs = Array.from({ length: 11 }, (_, i) => ({ label: `خاصية ${i}`, value: `قيمة ${i}` }));
+  await assertFails(auditedSet(db, ADMIN_UID, {
+    collection: 'products', docId: 'prod-sale',
+    data: { specs }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(db, 'products', 'prod-sale'))).data().specs.length, 2);
+});
+
+test('Souqna v1: an admin product save with an empty specs label is denied', async () => {
+  const db = adminDb();
+  await assertFails(auditedSet(db, ADMIN_UID, {
+    collection: 'products', docId: 'prod-sale',
+    data: { specs: [{ label: '', value: 'قيمة' }] }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(db, 'products', 'prod-sale'))).data().specs.length, 2);
+});
+
+test('Souqna v1: an admin product save with a 121-char specs value is denied', async () => {
+  const db = adminDb();
+  await assertFails(auditedSet(db, ADMIN_UID, {
+    collection: 'products', docId: 'prod-sale',
+    data: { specs: [{ label: 'البطارية', value: 'ق'.repeat(121) }] }, sensitive: {},
+  }));
+  assert.equal((await getDoc(doc(db, 'products', 'prod-sale'))).data().specs.length, 2);
 });
 
 /* Shared numeric matrix (Verification Plan, cases A–D, F, G) against
@@ -2270,10 +2415,16 @@ async function ensureTemplateActive(db, id) {
   }
 }
 
-test('Templates (entry 20): anonymous reads an active registry doc, never a draft', async () => {
+test('Templates (entry 20): anonymous reads a registry doc in any status — draft, approved, retired — never a list', async () => {
   const db = anonDb();
+  // Seed statuses (before hook, unmutated before this test): classic
+  // active, scroll draft, bazaar approved, speclab retired. Verdicts
+  // flipped 2026-11-27 (preview fix): registry docs are public in
+  // any status; only the list stays admin-only.
   await assertSucceeds(getDoc(doc(db, 'templates', 'classic')));
-  await assertFails(getDoc(doc(db, 'templates', 'scroll')));
+  await assertSucceeds(getDoc(doc(db, 'templates', 'scroll')));
+  await assertSucceeds(getDoc(doc(db, 'templates', 'bazaar')));
+  await assertSucceeds(getDoc(doc(db, 'templates', 'speclab')));
   await assertFails(getDocs(collection(db, 'templates')));
 });
 
@@ -2294,16 +2445,17 @@ test('Templates (entry 20): registry create with a non-canonical status is denie
   assert.equal((await getDoc(doc(adminDb(), 'templates', 'boutique'))).data().status, 'draft');
 });
 
-test('Templates (entry 20): status machine — draft→preview→approved→active→retired, skips denied', async () => {
+test('Templates (entry 20): status machine — direct activation (2026-11-27): draft/preview→active pass, approval optional', async () => {
   const db = adminDb();
-  // boutique is a draft now (previous test). Skipping steps is denied.
+  // boutique is a draft now (previous test). draft → approved is still
+  // a skip — denied; but draft → active is DIRECT activation now
+  // (Mohamed's decision): it passes with no approval record.
   await assertFails(writeTemplate(db, 'boutique', { status: 'approved' }));
-  await assertFails(writeTemplate(db, 'boutique', { status: 'active' }));
-  // draft → preview passes.
+  await assertSucceeds(writeTemplate(db, 'boutique', { status: 'active' }));
+  // active → preview passes: a template that went live without approval
+  // drops back to preview, never to a false 'approved'.
   await assertSucceeds(writeTemplate(db, 'boutique', { status: 'preview' }));
-  // preview → active is a skip (must be approved first) — denied.
-  await assertFails(writeTemplate(db, 'boutique', { status: 'active' }));
-  // preview → approved needs the approval record in the same write.
+  // preview → approved still needs the approval record in the same write.
   await assertFails(writeTemplate(db, 'boutique', { status: 'approved' }));
   await assertSucceeds(writeTemplate(db, 'boutique', {
     status: 'approved',
@@ -2312,7 +2464,11 @@ test('Templates (entry 20): status machine — draft→preview→approved→acti
   // approved → active passes; active → draft (un-activating) is denied.
   await assertSucceeds(writeTemplate(db, 'boutique', { status: 'active' }));
   await assertFails(writeTemplate(db, 'boutique', { status: 'draft' }));
-  await assertFails(writeTemplate(db, 'boutique', { status: 'preview' }));
+  // active → preview passes (demotion path for the approved template too).
+  await assertSucceeds(writeTemplate(db, 'boutique', { status: 'preview' }));
+  // preview → active is direct activation too — passes with the approval
+  // record kept from before (approval stays optional, never required).
+  await assertSucceeds(writeTemplate(db, 'boutique', { status: 'active' }));
   // active → retired passes; retired is terminal.
   await assertSucceeds(writeTemplate(db, 'boutique', { status: 'retired' }));
   await assertFails(writeTemplate(db, 'boutique', { status: 'draft' }));

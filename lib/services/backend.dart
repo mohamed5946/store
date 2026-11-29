@@ -50,6 +50,7 @@ class ProductData {
     this.featured = false,
     this.basePrice,
     this.discountSetAt,
+    this.specs = const <Map<String, String>>[],
   });
   final String id;
   final String name;
@@ -76,6 +77,12 @@ class ProductData {
   /// admin product list shows "خصم نشط منذ X يوم" from this stamp.
   final DateTime? discountSetAt;
 
+  /// Specs (souqna shell v1, Q4): label/value pairs shown on the
+  /// storefront product page. Max 10 pairs, label 1–60 chars, value
+  /// 1–120 chars (enforced by the rules as well as the admin form).
+  /// Empty means the product page shows no specs section.
+  final List<Map<String, String>> specs;
+
   factory ProductData.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? {};
     final rawImages = d['images'] as List<dynamic>? ?? [];
@@ -100,6 +107,14 @@ class ProductData {
       featured: (d['featured'] ?? false) == true,
       basePrice: (d['basePrice'] as num?)?.toInt(),
       discountSetAt: (d['discountSetAt'] as Timestamp?)?.toDate(),
+      specs: (d['specs'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map((m) => {
+                'label': (m['label'] ?? '').toString(),
+                'value': (m['value'] ?? '').toString(),
+              })
+          .where((s) => s['label']!.isNotEmpty && s['value']!.isNotEmpty)
+          .toList(),
     );
   }
 }
@@ -1071,6 +1086,13 @@ class Backend {
       'description': p.description,
       'categoryId': p.categoryId,
       'images': p.images.map((img) => img.toMap()).toList(),
+      // Specs (souqna shell v1, Q4): written as-is; the admin form
+      // enforces max 10 pairs, label ≤ 60, value ≤ 120, and the
+      // rules check the same shape. Not a sensitive field, so it
+      // needs no audit value.
+      'specs': p.specs
+          .map((s) => {'label': s['label'] ?? '', 'value': s['value'] ?? ''})
+          .toList(),
     };
     // Model P: basePrice null, or equal to price, means NO sale.
     final hasDiscount = isOnSale(basePrice: p.basePrice, price: p.price);

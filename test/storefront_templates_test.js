@@ -251,7 +251,7 @@ test('gateway: compareSemver orders versions', () => {
   assert.equal(gw.compareSemver('1.10.0', '1.9.0'), 1);
 });
 
-test('gateway: classic bundle on disk validates (freeze + hash)', async () => {
+test('gateway: classic bundle on disk validates (frozen rollback + hash)', async () => {
   const dir = 'storefront/templates/classic/1.0.0';
   assert.ok(existsSync(path.join(root, dir, 'index.html')));
   assert.ok(existsSync(path.join(root, dir, 'styles.css')));
@@ -259,9 +259,12 @@ test('gateway: classic bundle on disk validates (freeze + hash)', async () => {
   assert.ok(existsSync(path.join(root, dir, 'manifest.json')));
   assert.ok(existsSync(path.join(root, dir, 'tokens.json')));
   assert.ok(existsSync(path.join(root, dir, 'preview.png')));
-  // Freeze: bundle copies are byte-identical to the live files.
-  assert.equal(sha256(readBuf(dir + '/index.html')), sha256(readBuf('storefront/index.html')));
-  assert.equal(sha256(readBuf(dir + '/styles.css')), sha256(readBuf('storefront/styles.css')));
+  // Freeze: the classic bundle is the frozen rollback copy of the OLD
+  // turquoise shell — it deliberately no longer matches the live
+  // storefront/index.html + styles.css, which f5dffa5 replaced with
+  // the Souqna shell (design decision Q1). What stays frozen is the
+  // bundle itself: its data file still matches the live template
+  // definition, and the whole bundle is hash-pinned by its manifest.
   assert.equal(sha256(readBuf(dir + '/classic.json')), sha256(readBuf('storefront/templates/classic.json')));
   const manifest = JSON.parse(read(dir + '/manifest.json'));
   const files = {
@@ -276,25 +279,44 @@ test('gateway: classic bundle on disk validates (freeze + hash)', async () => {
   assert.equal(manifest.bundleHash, await gw.computeBundleHash(files));
 });
 
-test('shell: SHELL_VERSION 1.0.0 in app.js and data-shell-version on <html>', () => {
+test('shell: SHELL_VERSION 1.0.0 in app.js (single source; old-shell <html> mirror removed with the Souqna shell)', () => {
   assert.ok(APP.includes("const SHELL_VERSION = '1.0.0';"));
-  assert.ok(INDEX.includes('data-shell-version="1.0.0"'));
+  // f5dffa5 replaced the turquoise template shell with the Souqna
+  // shell (design decision Q1): the old shell mirrored the version
+  // as data-shell-version on <html>; the Souqna shell carries no
+  // such attribute — app.js is the single source of the version.
+  assert.ok(!INDEX.includes('data-shell-version'));
 });
 
-test('shell: bundle-gateway.js loads before app.js in index.html', () => {
-  const gwPos = INDEX.indexOf('bundle-gateway.js');
-  const appPos = INDEX.indexOf('src="app.js"');
-  assert.ok(gwPos > 0 && appPos > gwPos);
+test('shell: Souqna shell loads bundle-gateway.js before app.js (round 3: templates render)', () => {
+  assert.ok(INDEX.includes('<script type="module" src="app.js"></script>'), 'app.js must load as a module');
+  assert.ok(INDEX.includes('<script src="bundle-gateway.js"></script>'), 'bundle-gateway.js must load in the Souqna shell');
+  assert.ok(INDEX.indexOf('bundle-gateway.js') < INDEX.indexOf('src="app.js"'),
+    'gateway must load before app.js so window.BundleGateway exists for the loader');
 });
 
-test('shell: all 9 section mount points present', () => {
-  for (const m of ['hero', 'marquee', 'categories', 'featured', 'offers', 'products', 'delivery', 'contact', 'about']) {
-    assert.ok(INDEX.includes(`data-mount="${m}"`), `missing mount ${m}`);
+test('shell: Souqna shell has its 5 views plus the hidden #templateRoot mounts (round 3)', () => {
+  for (const v of ['home', 'product', 'cart', 'checkout', 'success']) {
+    assert.ok(INDEX.includes(`id="view-${v}"`), `missing view-${v}`);
   }
+  // Round 3: the template root carries the old shell's 9 section
+  // mounts (hidden by default) so bundles render through
+  // injectBundle and the classic wrap has a home.
+  assert.ok(INDEX.includes('<div id="templateRoot" hidden>'), 'templateRoot must exist hidden by default');
+  for (const name of ['hero', 'marquee', 'categories', 'featured', 'offers', 'products', 'delivery', 'contact', 'about']) {
+    assert.ok(INDEX.includes(`data-mount="${name}"`), `missing ${name} mount in templateRoot`);
+  }
+  assert.ok(APP.includes('showTemplateRoot()'), 'app.js must show the template root in template mode');
+  assert.ok(APP.includes('renderClassicWrap('), 'app.js must render the classic wrap');
 });
 
-test('shell: preview stamp slot present; D11 chip removed', () => {
-  assert.ok(INDEX.includes('id="previewStamp"'));
+test('shell: D11 chip removed (preview stamp restored to the Souqna shell)', () => {
+  // Round-2 fix: the preview stamp is back in the Souqna shell
+  // (Journey 5 — a real #previewStamp + #previewClosed screen);
+  // the D11 chip itself stays gone.
+  assert.ok(INDEX.includes('id="previewStamp"'), 'previewStamp slot must exist in the Souqna shell');
+  assert.ok(INDEX.includes('id="previewClosed"'), 'previewClosed screen must exist in the Souqna shell');
+  assert.ok(APP.includes('preview-end-stamp'), 'Souqna preview end-stamp missing from app.js');
   assert.ok(!INDEX.includes('★ 4.9'), 'D11 chip still present in index.html');
   assert.ok(!read('storefront/templates/classic/1.0.0/index.html').includes('★ 4.9'), 'D11 chip still present in classic bundle copy');
 });

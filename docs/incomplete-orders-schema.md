@@ -171,7 +171,7 @@ The one-way card keeps its 5 fields (`name`, `email`, `phone`,
 ## `orders` — dual-shape addition
 
 Old-shape orders (one phone, one address) stay valid. New-shape
-orders add three optional fields, written by the storefront submit
+orders add four optional fields, written by the storefront submit
 and by draft conversion:
 
 | Field | Type | Notes |
@@ -179,11 +179,25 @@ and by draft conversion:
 | `customerPhone2` | string \| null | Backup phone, same Egyptian-mobile validation when non-empty. |
 | `governorate` | string \| null | Governorate stable ID. |
 | `detailedAddress` | string \| null | Detailed address without the governorate. |
+| `city` | string \| null | City, 1–100 chars (souqna shell v1, Q8 2026-11-29). Optional in the rules — the checkout form requires it — so old orders without a city stay valid and updatable. Written by the storefront submit and by draft conversion; read by the admin apps next to the governorate and the address. |
 
 `customerAddress` (the old field) always carries the combined
 string. Admin views read the old field when the new fields are
-empty. Rules key counts: old shape 25/26 keys, new-money shape
-28–30, plus 0–3 dual fields (max 33 keys total).
+empty. Rules key counts: 22 core keys; old shape 22–27 keys,
+new-money shape 25–31 keys (core + 3 money keys + 0–4 dual fields
++ optional operationId + optional attemptId on the new-money shape
+only); max 31 keys total. The two caps each rose by exactly 1 for
+`city` (26→27, 30→31) — the fourth dual field is the only new key.
+
+## `products` — specs (souqna shell v1)
+
+The storefront product page shows the product's real specs from
+this field (no invented specs). The Flutter admin app is the only
+writer; the storefront reads it read-only.
+
+| Field | Type | Notes |
+|---|---|---|
+| `specs` | list of {label, value} \| absent | Optional. Max 10 pairs; each pair `label` string 1–60 chars and `value` string 1–120 chars, both non-empty. Absent (or empty) means the product page shows no specs section. Written by the Flutter admin product form (label/value rows with add/remove, max 10); enforced by `productSpecsOk` in `firestore.rules` on admin create/update (the inStock refresh branch is exempt). |
 
 ## Conversion transaction (both clients, same spec)
 
