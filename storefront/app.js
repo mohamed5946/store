@@ -68,8 +68,9 @@ const app = initializeApp(window.STORE_FIREBASE_CONFIG);
 const db = getFirestore(app);
 
 /* Shell version (templates spec Section 2): defined in exactly one
- * place here, mirrored as data-shell-version on <html> in
- * index.html. MAJOR when a behaviour is removed or a slot/hook is
+ * place here. The old shell mirrored it as data-shell-version on
+ * <html> in index.html; the Souqna shell (f5dffa5) does not mirror it.
+ * MAJOR when a behaviour is removed or a slot/hook is
  * renamed; MINOR when a behaviour or slot is added; PATCH for shell
  * fixes that change no contract. A bundle whose shellMinVersion is
  * newer than this fails the gateway and falls back to classic. */
@@ -85,6 +86,8 @@ const sessionStart = Date.now();
 const sessionRef = doc(db, 'analytics', 'sessions', 'items', sessionId);
 const stepsSeen = new Set(['home']);
 async function recordStep(step) {
+  // Journey 5: steps are session-doc writes — none in preview.
+  if (isPreviewMode) return;
   if (stepsSeen.has(step)) return;
   stepsSeen.add(step);
   try { await updateDoc(sessionRef, { steps: arrayUnion(step) }); } catch (_) {}
@@ -123,6 +126,8 @@ function countTelemetry(name, n) {
   telemetryCounts[name] = (telemetryCounts[name] || 0) + (n || 1);
 }
 async function writeSessionDoc(extra) {
+  // Journey 5: a preview visit records no traffic — no session doc.
+  if (isPreviewMode) return;
   if (sessionDocWritten && !extra) return;
   sessionDocWritten = true;
   try {
@@ -139,6 +144,8 @@ async function writeSessionDoc(extra) {
  * session doc (one update each, rare paths only) and counted in the
  * in-memory telemetry. A denied write never breaks the store. */
 async function recordTemplateEvent(name, fields) {
+  // Journey 5: no template events from a preview visit.
+  if (isPreviewMode) return;
   countTelemetry('event_' + name, 1);
   try {
     await updateDoc(sessionRef, {
@@ -149,6 +156,8 @@ async function recordTemplateEvent(name, fields) {
   } catch (_) {}
 }
 function flushTelemetry() {
+  // Journey 5: no telemetry flush from a preview visit.
+  if (isPreviewMode) return;
   if (telemetryFlushed) return;
   telemetryFlushed = true;
   const counts = telemetryCounts;
@@ -170,6 +179,11 @@ function heartbeatIntervalMs() {
   return 30000;
 }
 async function heartbeat() {
+  // Preview visits record no traffic: an explicit preview guard,
+  // not just the sessionDocWritten check (no session doc is ever
+  // written in preview, so the check below would also stop it —
+  // the guard states the rule where it belongs).
+  if (isPreviewMode) return;
   if (!sessionDocWritten) return;
   if (document.hidden) return;
   if (Date.now() - lastActivityAt > 60000) return; // visitor idle
@@ -436,12 +450,20 @@ function readLocalDraft() {
 function readDraftForm() {
   const local = readLocalDraft() || {};
   const val = (id) => { const el = document.getElementById(id); return el ? el.value : undefined; };
+  /* Souqna form ids: fAddress (not fAddr) + fCity + fNotes. The
+   * city and the notes stay LOCAL-only: checkoutDrafts rules use
+   * hasOnly() with neither key, so draftPayload() below must never
+   * include them — only the local copy (sp-draft) and the order doc
+   * carry them. (Notes used to be dropped here entirely: a refresh
+   * lost them even though prefillCheckout reads draft.notes.) */
   return {
     name: val('fName') ?? local.name ?? '',
     phone: val('fPhone') ?? local.phone ?? '',
     phone2: val('fPhone2') ?? local.phone2 ?? '',
     governorate: val('fGov') ?? local.governorate ?? '',
-    detailedAddress: val('fAddr') ?? local.detailedAddress ?? '',
+    detailedAddress: val('fAddr') ?? val('fAddress') ?? local.detailedAddress ?? '',
+    city: val('fCity') ?? local.city ?? '',
+    notes: val('fNotes') ?? local.notes ?? '',
     address: local.address ?? '',
   };
 }
@@ -502,10 +524,11 @@ function draftPayload() {
 async function syncDraftToServer() {
   // Preview mode must NOT pollute the admin's incomplete-orders
   // list: a preview visit is Mohamed judging a template, not a
-  // customer abandoning a checkout. The attempt/analytics doc may
-  // stay (journey tracking is preview-safe); the checkout draft
-  // never syncs while ?preview= is active. Narrow guard only —
-  // local autosave (saveDraftLocal) keeps working in preview.
+  // customer abandoning a checkout. The checkout draft never syncs
+  // while ?preview= is active — and neither does any other preview
+  // traffic (journey, session, attempt, exit feedback: all gated
+  // on isPreviewMode, Journey 5). Narrow guard only — local
+  // autosave (saveDraftLocal) keeps working in preview.
   if (isPreviewMode) return;
   if (quotaCutoff === 'drafts') return; // manual cut-off: local copy keeps working
   const form = readDraftForm();
@@ -539,6 +562,7 @@ async function syncDraftToServer() {
   draftSync.lastSyncAtMs = Date.now();
   draftSync.savesUsed += 1;
   draftSync.lastSentJson = comparable;
+  souqnaDiag('info', 'draft_synced', { savesUsed: draftSync.savesUsed });
   if (!draftSync.serverCreated) {
     draftSync.serverCreated = true;
     try { localStorage.setItem('sp-draft-synced', '1'); } catch (_) {}
@@ -601,6 +625,8 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 async function flushJourney() {
+  // Journey 5: no journey summary is written from a preview visit.
+  if (isPreviewMode) return;
   if (quotaCutoff === 'journeys' || quotaCutoff === 'drafts') return;
   if (journey.order.length === 0 && !journey.checkoutStarted) return;
   journeyEndView();
@@ -627,6 +653,8 @@ async function flushJourney() {
   } catch (_) { /* best-effort: a failed flush loses only the tail */ }
 }
 function journeyNoteView(productId) {
+  // Journey 5: preview views are never recorded, not even buffered.
+  if (isPreviewMode) return;
   journey.viewed = true;
   journeyAddAction(productId, 'view');
   journeyStartView(productId);
@@ -634,11 +662,15 @@ function journeyNoteView(productId) {
   flushJourney().catch(() => {});
 }
 function journeyNoteAdd(productId) {
+  // Journey 5: preview adds are never recorded, not even buffered.
+  if (isPreviewMode) return;
   journeyAddAction(productId, 'add_to_cart');
   gaEvent('add_to_cart', { items: [{ id: productId }] });
   flushJourney().catch(() => {});
 }
 function journeyNoteCheckoutStart() {
+  // Journey 5: a preview checkout start is never recorded.
+  if (isPreviewMode) return;
   journey.checkoutStarted = true;
   gaEvent('begin_checkout', {});
   flushJourney().catch(() => {});
@@ -653,6 +685,9 @@ window.addEventListener('pagehide', () => { flushJourney().catch(() => {}); });
 let exitFeedbackShown = false;
 try { exitFeedbackShown = sessionStorage.getItem('sp-exit-shown') === '1'; } catch (_) {}
 function maybeShowExitFeedback() {
+  // Journey 5: no exit-feedback popup (and no feedback write) in
+  // preview — the visit must leave no trace.
+  if (isPreviewMode) return;
   if (exitFeedbackShown) return;
   try {
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches === false) return;
@@ -734,6 +769,22 @@ function currentPricing() {
  * error UI with a retry instead of an empty grid (the silent catches
  * used to swallow this with zero signal). */
 let bootFailed = false;
+
+/* Souqna shell (2026-11-29): the new storefront shell renders
+ * #productGrid / #cartPanel / #view-* instead of the old turquoise
+ * shell's #productsGrid / #cartDrawer / #modal. Detection is by the
+ * new shell's #productGrid — the old shell never has it. Module
+ * scripts run after parsing, so the check sees the full DOM. */
+const SOUQNA_SHELL = typeof document !== 'undefined' && !!document.getElementById('productGrid');
+/* Adapter hooks (souqna-adapter.js registers them through the
+ * window.SouqnaApp bridge below). All optional; the old shell never
+ * sets them and behaves exactly as before. */
+const souqnaHooks = { onCatalog: null, onCartChange: null, onOrderSuccess: null, onOrderError: null };
+function souqnaDiag(level, event, details) {
+  try {
+    if (typeof window !== 'undefined' && window.SouqnaDiagnostics) window.SouqnaDiagnostics.log(level, event, details);
+  } catch (_) {}
+}
 
 /* ---------- active template: bundle loader (templates, shell 1.0.0) ----------
  * The storefront is a frozen trusted shell + a swappable template
@@ -896,6 +947,7 @@ function computePricing(lines, opts) {
     deliveryFee,
     feeUnset,
     feeWaived,
+    freeDeliveryThreshold: threshold,
     amountDue,
     savingTotal: saleSavings,
     insteadOf: baseSubtotal + deliveryFee,
@@ -1021,9 +1073,141 @@ async function fetchBundleFiles(templateId, version, manifest, controller) {
   for (const [rel, text] of texts) files[rel] = text;
   return files;
 }
+/* Classic wrap files: unlike a section bundle, the classic wrap
+ * (templates/classic/1.0.0/) has no sections/*.html — its layout
+ * lives in index.html, its tokens in classic.json. Same 10-second
+ * shared deadline as fetchBundleFiles. */
+async function fetchClassicWrapFiles(templateId, version, controller) {
+  const base = `templates/${templateId}/${version}/`;
+  const files = {};
+  const wanted = ['index.html', 'classic.json', 'styles.css', 'tokens.json'];
+  const texts = await Promise.all(wanted.map(async (rel) => {
+    const res = await bundleFetch(base + rel, controller);
+    if (!res || !res.ok) throw new Error('classic_file_failed:' + rel + ':' + (res ? res.status : 'no-response'));
+    return [rel, await res.text()];
+  }));
+  for (const [rel, text] of texts) files[rel] = text;
+  return files;
+}
+/* TEMPLATE-MODE-BEGIN — template-mode switch (Souqna shell only).
+ * Extracted by test/storefront_souqna_shell_test.js (vm sandbox,
+ * DOM stubs); keep this block dependency-free apart from document
+ * and keep the markers intact. When the pointer / preview names a
+ * gateway template, the Souqna chrome hides (body.template-mode)
+ * and #templateRoot shows: bundles render into its [data-mount]
+ * sections, the classic wrap injects its full layout into it. */
+let templateModeActive = false;
+function showTemplateRoot() {
+  templateModeActive = true;
+  document.body.classList.add('template-mode');
+  const root = document.getElementById('templateRoot');
+  if (root) root.hidden = false;
+  return templateModeActive;
+}
+/* TEMPLATE-MODE-END */
+/* Render the classic wrap for real: fetch + gateway-validate the
+ * frozen classic bundle (hash-pinned by its manifest), then inject
+ * its full layout — header, mounts, footer, cart drawer, modal —
+ * into #templateRoot and bind its chrome. Returns true when the
+ * wrap rendered, false when anything failed (the caller falls back
+ * to the tokens-only classic skin). The wrap's own <script> tags
+ * are stripped (scripts never execute from injected markup) and
+ * its duplicate #previewStamp is removed — the shell's own stamp
+ * (before #templateRoot) serves previews. */
+async function renderClassicWrap(manifest, files, resolved) {
+  const gateway = (typeof window !== 'undefined') ? window.BundleGateway : null;
+  if (!gateway || !files || typeof files['index.html'] !== 'string') return false;
+  let report = null;
+  try {
+    report = await gateway.validateBundle(files, manifest, {
+      pointerTemplateId: 'classic',
+      pointerVersion: (resolved && resolved.version) || '1.0.0',
+      expectedHash: (manifest && manifest.bundleHash) || null,
+      shellVersion: SHELL_VERSION,
+    });
+  } catch (_) { return false; }
+  if (!report || !report.passed) {
+    souqnaDiag('warn', 'classic_wrap_failed', { failed: (report && report.failed ? report.failed.slice(0, 3) : ['validate_error']) });
+    return false;
+  }
+  let style = document.getElementById('bundleStyles');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'bundleStyles';
+    document.head.appendChild(style);
+  }
+  style.textContent = files['styles.css'] || '';
+  if (files['tokens.json']) applyBundleTokens(files['tokens.json']);
+  document.body.dataset.cartLayout = 'drawer';
+  document.body.dataset.modalLayout = 'default';
+  const parsed = new DOMParser().parseFromString(files['index.html'], 'text/html');
+  parsed.querySelectorAll('script, link').forEach((el) => el.remove());
+  const dupStamp = parsed.getElementById('previewStamp');
+  if (dupStamp) dupStamp.remove();
+  const root = document.getElementById('templateRoot');
+  if (!root) return false;
+  // The root's empty [data-mount] sections are the bundle mounts;
+  // the wrap carries its own mounts, so clear them first — two sets
+  // of mounts would make mountEl()/$('#productsGrid') hit the empty
+  // ones instead of the wrap's.
+  root.innerHTML = '';
+  showTemplateRoot();
+  [...parsed.body.children].forEach((el) => root.appendChild(el));
+  let body = null;
+  try { body = JSON.parse(files['classic.json']); } catch (_) { body = null; }
+  if (!body || !validateTemplateBody(body).passed) body = CLASSIC_TEMPLATE;
+  applyTemplate(body);
+  activeTemplateId = 'classic';
+  activeTemplateVersion = '1.0.0';
+  sessionTemplateId = 'classic';
+  sessionTemplateVersion = '1.0.0';
+  await writeSessionDoc({ templateLoadedAt: serverTimestamp() });
+  countTelemetry('event_template_loaded', 1);
+  if (isPreviewMode) showPreviewStamp('classic', '1.0.0');
+  bindClassicChrome();
+  return true;
+}
+/* Old-shell chrome, bound after the classic wrap is injected: the
+ * module-load bindings ran when these ids did not exist yet, so
+ * the wrap's cart / search / theme / feedback controls need their
+ * handlers attached here. The cart/checkout/search/price/sort/theme
+ * half lives in bindOldShellChrome (same code as the module-load
+ * call); the feedback form lives here. */
+function bindClassicChrome() {
+  bindOldShellChrome();
+  const fb = document.getElementById('fbForm');
+  if (fb) fb.addEventListener('submit', submitFeedbackForm);
+  const fbLink = document.getElementById('footerFeedbackLink');
+  if (fbLink) fbLink.addEventListener('click', (e) => {
+    e.preventDefault();
+    feedbackSource = 'footer-feedback';
+    document.querySelector('#contact')?.scrollIntoView({ behavior: 'smooth' });
+    setTimeout(() => { const m = document.getElementById('fbMessage'); if (m) m.focus(); }, 400);
+  });
+}
+/* Fill the classic layout with live data (the fixed-DOM renderers,
+ * called directly: renderAll() delegates to the adapter while
+ * SOUQNA_SHELL is true). */
+function renderClassicData() {
+  applyDesign();
+  applyHero();
+  renderMarquee();
+  renderStats();
+  renderCategories();
+  renderPills();
+  renderFeatured();
+  renderProducts();
+  renderPromos();
+  renderDelivery();
+  renderCart();
+  observeReveals();
+  checkRenderBlank();
+}
 /* Render the classic v1 path and stamp the session. Used for the
- * classic pointer AND for every bundle failure (0 Firestore reads
- * on the fallback path itself — classic.json is an HTTP asset). */
+ * classic pointer AND for every bundle failure. The full classic
+ * wrap renders first (Souqna shell only); when it cannot — fetch
+ * failed, hash mismatch — the tokens-only skin is the last resort
+ * (0 Firestore reads on the fallback path itself). */
 async function renderClassicFallback(reason, templateId) {
   activeBundleManifest = null;
   activeBundleFiles = null;
@@ -1032,6 +1216,28 @@ async function renderClassicFallback(reason, templateId) {
   activeTemplateVersion = '1.0.0';
   sessionTemplateId = 'classic';
   sessionTemplateVersion = '1.0.0';
+  if (SOUQNA_SHELL && typeof fetch === 'function') {
+    try {
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 10000);
+      try {
+        const res = await bundleFetch('templates/classic/1.0.0/manifest.json', controller);
+        if (res && res.ok) {
+          const manifestText = await res.text();
+          const manifest = JSON.parse(manifestText);
+          const files = await fetchClassicWrapFiles('classic', '1.0.0', controller);
+          files['manifest.json'] = manifestText;
+          if (await renderClassicWrap(manifest, files, { version: '1.0.0' })) {
+            clearTimeout(deadline);
+            if (reason) {
+              await recordTemplateEvent('template_fallback', { reason, failedTemplateId: templateId || null });
+            }
+            return 'classic';
+          }
+        }
+      } finally { clearTimeout(deadline); }
+    } catch (_) { /* wrap unavailable: tokens-only below */ }
+  }
   let body = await loadClassicTemplateFile();
   if (!body || !validateTemplateBody(body).passed) body = CLASSIC_TEMPLATE;
   applyTemplate(body);
@@ -1067,8 +1273,14 @@ function addNoindexMeta() {
   }
 }
 function showPreviewClosed() {
+  // A real closed screen: the store chrome (header / main / footer)
+  // is hidden by body.preview-closed in styles.css, and only the
+  // closed screen shows — never the live store. No session write:
+  // a preview visit records no traffic (Journey 5).
   document.body.classList.add('preview-closed');
   addNoindexMeta();
+  const closed = document.getElementById('previewClosed');
+  if (closed) closed.hidden = false;
   const stamp = document.getElementById('previewStamp');
   if (stamp) {
     stamp.hidden = false;
@@ -1076,7 +1288,6 @@ function showPreviewClosed() {
   }
   sessionTemplateId = 'preview-closed';
   sessionTemplateVersion = '1.0.0';
-  writeSessionDoc();
 }
 function showPreviewStamp(templateId, version) {
   const stamp = document.getElementById('previewStamp');
@@ -1117,11 +1328,98 @@ function maybeDowngradeMotion(reason) {
   document.documentElement.dataset.motion = 'calm';
   recordTemplateEvent('motion_downgraded', { reason, from: 'lively', to: 'calm' });
 }
-async function loadActiveTemplate() {
-  const loadStartedAt = Date.now();
-  const gateway = (typeof window !== 'undefined') ? window.BundleGateway : null;
+/* SHELL-MODE-BEGIN — pure shell-mode decision (no DOM, no Firebase).
+ * Extracted by test/storefront_souqna_shell_test.js; keep this block
+ * dependency-free and keep the markers intact.
+ * Pointer values (storeSettings/activeTemplate.templateId):
+ * - 'souqna' — the Souqna shell itself is live. This value is new
+ *   with the shell: the old gateway (bundle-gateway.js, templateIds
+ *   bazaar/gallery/scroll/speclab/boutique/classic) knows no
+ *   'souqna'; the go-live flip writes templateId 'souqna' by hand in
+ *   Firestore (the admin app only activates registry templates).
+ * - one of the six gateway ids — that template renders through the
+ *   existing gateway flow (loadResolvedTemplate); 'classic' is the
+ *   pointer rollback. A non-empty unknown id is passed through as
+ *   'template:<id>' and the loader fails it to classic, exactly like
+ *   the old resolvePointer passthrough.
+ * - missing/empty pointer — the old tolerant default: classic.
+ * Preview (?preview=<slug>) overrides the pointer. An open preview
+ * doc names the template to show ('souqna' or a gateway id); a
+ * closed/revoked/unknown slug — or an open doc naming an unknown
+ * template — is 'preview-closed': the store never shows. */
+const GATEWAY_TEMPLATE_IDS = new Set(['bazaar', 'gallery', 'scroll', 'speclab', 'boutique', 'classic']);
+function resolveShellMode(input) {
+  const inp = (input && typeof input === 'object') ? input : {};
+  const slug = (typeof inp.previewSlug === 'string' && inp.previewSlug) ? inp.previewSlug : null;
+  if (slug) {
+    const doc = (inp.previewDoc && typeof inp.previewDoc === 'object') ? inp.previewDoc : null;
+    if (!doc || doc.status !== 'open') return 'preview-closed';
+    const tid = (typeof doc.templateId === 'string' && doc.templateId) ? doc.templateId : '';
+    if (tid === 'souqna') return 'souqna';
+    if (GATEWAY_TEMPLATE_IDS.has(tid)) return 'template:' + tid;
+    return 'preview-closed';
+  }
+  const ptr = (inp.activeTemplate && typeof inp.activeTemplate === 'object') ? inp.activeTemplate : {};
+  const tid = (typeof ptr.templateId === 'string' && ptr.templateId) ? ptr.templateId : '';
+  if (tid === 'souqna') return 'souqna';
+  if (tid) return 'template:' + tid;
+  return 'template:classic';
+}
+/* SHELL-MODE-END */
+/* Souqna shell boot: the pointer decides what renders, the preview
+ * slug overrides it. ?preview=<slug> reads previews/{slug} (one
+ * anonymous read); an open slug shows the named template through the
+ * gateway flow with a real preview stamp, a closed/unknown slug
+ * shows the preview-closed screen and never the live store. With no
+ * preview, the pointer is read: 'souqna' renders the Souqna shell,
+ * a template id renders that template (classic is the pointer
+ * rollback), a missing pointer means classic (old tolerant default).
+ * Preview visits never write anything (writeSessionDoc /
+ * recordTemplateEvent / flushJourney / journeyNote* all return early
+ * while isPreviewMode — Journey 5). */
+async function bootSouqnaShell() {
   try {
-    // Preview override first: ?preview=<slug>.
+    const slug = new URLSearchParams(window.location.search).get('preview');
+    if (slug) {
+      isPreviewMode = true;
+      previewSlug = slug;
+      const preview = await resolvePreviewSlug(slug);
+      const mode = resolveShellMode({ previewSlug: slug, previewDoc: preview, activeTemplate: null });
+      if (mode === 'preview-closed') {
+        showPreviewClosed();
+        return 'preview-closed';
+      }
+      if (mode === 'souqna') {
+        showPreviewStamp(preview.templateId, preview.version);
+        return 'souqna-preview';
+      }
+      return loadResolvedTemplate({ preview, pointer: null });
+    }
+    const ptrSnap = await getDoc(doc(db, 'storeSettings', 'activeTemplate'));
+    const pointer = ptrSnap.exists() ? (ptrSnap.data() || {}) : {};
+    const mode = resolveShellMode({ previewSlug: null, previewDoc: null, activeTemplate: pointer });
+    if (mode === 'souqna') {
+      sessionTemplateId = 'souqna';
+      sessionTemplateVersion = '1.0.0';
+      await writeSessionDoc({ templateLoadedAt: serverTimestamp() });
+      countTelemetry('event_template_loaded', 1);
+      return 'souqna';
+    }
+    return loadResolvedTemplate({ preview: null, pointer });
+  } catch (e) {
+    // Fail closed to the real classic path (old behaviour): a boot
+    // read failure must never silently open the unproven new shell.
+    souqnaDiag('error', 'souqna_boot_failed', { error: (e && e.message) || 'unknown' });
+    return renderClassicFallback('boot_error:' + ((e && e.message) || 'unknown'), null);
+  }
+}
+async function loadActiveTemplate() {
+  // Old-shell entry point: read the slug + the pointer, then run
+  // the shared loader. The Souqna boot (bootSouqnaShell) reads them
+  // once itself and calls loadResolvedTemplate directly, so a
+  // preview/template visit is never read twice.
+  const loadStartedAt = Date.now();
+  try {
     const params = new URLSearchParams(window.location.search);
     const slug = params.get('preview');
     let pointer = null;
@@ -1135,17 +1433,30 @@ async function loadActiveTemplate() {
         return 'preview-closed';
       }
     }
-    // Pointer (tolerant read — missing bundleVersion/bundleHash
-    // means "classic, version 1", not a failure).
     const ptrSnap = await getDoc(doc(db, 'storeSettings', 'activeTemplate'));
     pointer = ptrSnap.exists() ? (ptrSnap.data() || {}) : {};
+    return loadResolvedTemplate({ preview, pointer, loadStartedAt });
+  } catch (e) {
+    return renderClassicFallback('loader_error:' + ((e && e.message) || 'unknown'), null);
+  }
+}
+/* Shared template loader: preview + pointer are already resolved by
+ * the caller (loadActiveTemplate, or bootSouqnaShell after
+ * resolveShellMode picked a template). Registry read, classic path,
+ * bundle fetch + gateway validation, classic fallback — unchanged
+ * from the old loadActiveTemplate body. */
+async function loadResolvedTemplate({ preview, pointer, loadStartedAt }) {
+  const startedAt = (typeof loadStartedAt === 'number') ? loadStartedAt : Date.now();
+  const gateway = (typeof window !== 'undefined') ? window.BundleGateway : null;
+  try {
     let resolved;
     if (preview) {
       resolved = { templateId: preview.templateId, version: preview.version, bundleHash: null, previousTemplateId: null, isLegacy: false };
     } else if (gateway) {
       resolved = gateway.resolvePointer(pointer);
     } else {
-      resolved = { templateId: (pointer.templateId || 'classic'), version: '1.0.0', bundleHash: pointer.bundleHash || null, previousTemplateId: pointer.previousTemplateId || null, isLegacy: true };
+      const p = pointer || {};
+      resolved = { templateId: (p.templateId || 'classic'), version: '1.0.0', bundleHash: p.bundleHash || null, previousTemplateId: p.previousTemplateId || null, isLegacy: true };
     }
     // Registry document: the expected bundle hash (read at boot —
     // one of the 5 boot reads). A missing registry doc for a
@@ -1163,9 +1474,30 @@ async function loadActiveTemplate() {
         if (!expectedHash) return renderClassicFallback('registry_read_failed', resolved.templateId);
       }
     }
-    // Classic: the existing v1 path (applyTemplate + fixed-DOM
-    // renderers). No bundle fetch, no gateway run.
+    // Classic: the frozen wrap bundle (templates/classic/1.0.0/),
+    // fetched + gateway-validated like any bundle, then rendered
+    // in full into #templateRoot — the pointer rollback restores
+    // the classic layout itself, not a recolor of Souqna. When
+    // the wrap cannot render, the tokens-only skin below is the
+    // last resort (same as renderClassicFallback).
     if (resolved.templateId === 'classic') {
+      try {
+        const wrapController = new AbortController();
+        const wrapDeadline = setTimeout(() => wrapController.abort(), 10000);
+        try {
+          const wrapRes = await bundleFetch(`templates/classic/${resolved.version}/manifest.json`, wrapController);
+          if (wrapRes && wrapRes.ok) {
+            const wrapManifestText = await wrapRes.text();
+            const wrapManifest = JSON.parse(wrapManifestText);
+            const wrapFiles = await fetchClassicWrapFiles('classic', resolved.version, wrapController);
+            wrapFiles['manifest.json'] = wrapManifestText;
+            if (await renderClassicWrap(wrapManifest, wrapFiles, resolved)) {
+              clearTimeout(wrapDeadline);
+              return 'classic';
+            }
+          }
+        } finally { clearTimeout(wrapDeadline); }
+      } catch (_) { /* wrap unavailable: tokens-only below */ }
       activeTemplateId = 'classic';
       activeTemplateVersion = '1.0.0';
       sessionTemplateId = 'classic';
@@ -1177,6 +1509,7 @@ async function loadActiveTemplate() {
       // not a separate document — 1 write per visit, as budgeted.
       await writeSessionDoc({ templateLoadedAt: serverTimestamp() });
       countTelemetry('event_template_loaded', 1);
+      if (isPreviewMode) showPreviewStamp('classic', '1.0.0');
       return 'classic';
     }
     // Bundle path: fetch manifest + files under one 10s deadline.
@@ -1232,8 +1565,11 @@ async function loadActiveTemplate() {
       showPreviewStamp(resolved.templateId, resolved.version);
       await recordTemplateEvent('template_preview_opened', { templateId: resolved.templateId, version: resolved.version });
     }
+    // Template mode: hide the Souqna views, show the template root
+    // the bundle just rendered into.
+    showTemplateRoot();
     injectBundle(manifest, files);
-    const firstRenderMs = Date.now() - loadStartedAt;
+    const firstRenderMs = Date.now() - startedAt;
     if (firstRenderMs > 2500) maybeDowngradeMotion('first_render_slow:' + firstRenderMs + 'ms');
     applyMotionProfile();
     return 'bundle';
@@ -1863,8 +2199,9 @@ function renderBundleData() {
 function checkRenderBlank() {
   if (bootFailed) return;
   // A bundle render counts when its cards exist ([data-bundle-card]);
-  // the classic render counts .product cards.
-  if (products.length > 0 && !document.querySelector('.product, [data-bundle-card]')) {
+  // the classic render counts .product cards; the Souqna shell
+  // counts .card cards.
+  if (products.length > 0 && !document.querySelector('.product, .card, [data-bundle-card]')) {
     recordTemplateEvent('render_blank_detected', { templateId: activeTemplateId });
     maybeDowngradeMotion('render_blank_detected');
   }
@@ -1895,9 +2232,12 @@ function applyDesign() {
   // Section toggles (accentColor deliberately ignored — fixed teal look).
   const hero = document.querySelector('.hero');
   if (hero) hero.style.display = sectionOn('hero') ? '' : 'none';
-  $('#offers').style.display = sectionOn('promos') ? '' : 'none';
-  $('#featuredSpot').style.display = sectionOn('featured') ? '' : 'none';
-  $('#delivery').style.display = sectionOn('delivery') ? '' : 'none';
+  const offers = $('#offers');
+  if (offers) offers.style.display = sectionOn('promos') ? '' : 'none';
+  const featuredSpot = $('#featuredSpot');
+  if (featuredSpot) featuredSpot.style.display = sectionOn('featured') ? '' : 'none';
+  const delivery = $('#delivery');
+  if (delivery) delivery.style.display = sectionOn('delivery') ? '' : 'none';
   const contact = $('#contact');
   if (contact) contact.style.display = sectionOn('contact') ? '' : 'none';
 }
@@ -1948,13 +2288,16 @@ function applyHero() {
 function renderMarquee() {
   const names = categories.map((c) => c.name).filter(Boolean);
   const sec = $('#marqueeSection');
+  if (!sec) return;
   if (names.length === 0) { sec.style.display = 'none'; return; }
   sec.style.display = '';
   const spans = names.map((n) => `<span>${esc(n)}</span>`).join('');
   $('#marqueeTrack').innerHTML = spans + spans; // duplicated for the loop
 }
 function renderStats() {
-  $('#heroStats').innerHTML = `
+  const hs = $('#heroStats');
+  if (!hs) return;
+  hs.innerHTML = `
     <li><strong data-count="${products.length}">0</strong><span>منتج</span></li>
     <li><strong data-count="${categories.length}">0</strong><span>قسم</span></li>
     <li><strong>كاش</strong><span>الدفع عند الاستلام</span></li>`;
@@ -1963,7 +2306,9 @@ function renderStats() {
   if (about) about.textContent = `${products.length} منتج في ${categories.length} قسم — بتتحدث من البرنامج.`;
 }
 function renderCategories() {
-  $('#categoriesGrid').innerHTML = categories.map((c) => `
+  const g = $('#categoriesGrid');
+  if (!g) return;
+  g.innerHTML = categories.map((c) => `
     <a class="cat-card reveal" href="#featured" data-cat="${c.id}">
       <span class="ico">${esc(initialOf(c.name))}</span>
       <h3>${esc(c.name)}</h3>
@@ -1973,7 +2318,9 @@ function renderCategories() {
 }
 function renderPills() {
   const all = [{ id: 'all', name: 'الكل' }, ...categories];
-  $('#filterPills').innerHTML = all.map((c) => `
+  const el = $('#filterPills');
+  if (!el) return;
+  el.innerHTML = all.map((c) => `
     <button class="pill ${filter === c.id ? 'active' : ''}" data-filter="${c.id}" role="tab">${esc(c.name)}</button>`).join('');
 }
 function productCard(p) {
@@ -2027,6 +2374,7 @@ function renderProducts() {
     return;
   }
   const grid = $('#productsGrid');
+  if (!grid) return;
   // Per-template grid: fixed columns replace the stylesheet's
   // auto-fill; null columns keep the auto-fill exactly (launch
   // default). Rows cap the initially visible products (rows x
@@ -2081,6 +2429,7 @@ function featuredCard(p, eyebrow) {
 }
 function renderFeatured() {
   const spot = $('#featuredSpot');
+  if (!spot) return;
   if (!sectionOn('featured')) { spot.innerHTML = ''; return; }
   const hp = homepage || {};
   /* All products flagged featured, in their own section, shown first.
@@ -2123,13 +2472,14 @@ function attachPromoCarouselSwipe(wrap) {
 }
 function renderPromos() {
   const wrap = $('#promoWrap');
+  if (!wrap) return;
   const hp = homepage || {};
   let banners = Array.isArray(hp.promoBanners) ? hp.promoBanners.filter((b) => b && (b.title || b.imageUrl)) : [];
   if (banners.length === 0) {
     // Fallback: build promo cards from the first products (never a fake code).
     banners = products.slice(0, 2).map((p) => ({ imageUrl: coverUrl(p), title: p.name, subtitle: money(p.price), linkType: 'product', linkId: p.id }));
   }
-  if (banners.length === 0) { $('#offers').style.display = 'none'; return; }
+  if (banners.length === 0) { const o = $('#offers'); if (o) o.style.display = 'none'; return; }
   wrap.innerHTML = banners.map((b) => {
     const action = (b.linkType === 'product' && b.linkId)
       ? `<button class="btn btn-primary" data-open="${b.linkId}">اطلب الآن</button>`
@@ -2170,6 +2520,7 @@ function renderPromos() {
 }
 function renderDelivery() {
   const wrap = $('#deliveryWrap');
+  if (!wrap) return;
   if (!sectionOn('delivery')) { wrap.innerHTML = ''; return; }
   const hp = homepage || {};
   const d = hp.deliveryBanner || {};
@@ -2184,6 +2535,20 @@ function renderDelivery() {
     </div>`;
 }
 function renderAll() {
+  if (templateModeActive) {
+    // A template owns the visible store (bundle mounts or the
+    // classic wrap): re-fill it from the loaded catalog instead of
+    // rendering the hidden Souqna views through the adapter.
+    if (activeBundleManifest) renderBundleData();
+    else renderClassicData();
+    return;
+  }
+  if (SOUQNA_SHELL) {
+    /* The adapter owns every Souqna surface; the old fixed-DOM
+     * renderers have no targets in this shell. */
+    if (souqnaHooks.onCatalog) { try { souqnaHooks.onCatalog(); } catch (_) {} }
+    return;
+  }
   renderMarquee();
   renderStats();
   renderCategories();
@@ -2203,6 +2568,15 @@ function cartTotal() { return cartLines().reduce((s, i) => s + i.qty * i.p.price
 function renderCart() {
   const items = cartLines();
   const count = items.reduce((s, i) => s + i.qty, 0);
+  if (!$('#cartItems')) {
+    /* Souqna shell: the old cart drawer is gone — the adapter
+     * renders the cart view. Persist + badge only, then notify it. */
+    try { localStorage.setItem('sp-cart', JSON.stringify(cart)); } catch (_) {}
+    const badge = $('#cartCount');
+    if (badge) { badge.textContent = count; badge.classList.toggle('show', count > 0); }
+    if (souqnaHooks.onCartChange) { try { souqnaHooks.onCartChange(); } catch (_) {} }
+    return;
+  }
   /* [OOS] Every line carries its live availability (from
    * lineAvailabilityMap, refreshed from inventory on open / add /
    * qty change). An unorderable line stays visible and in the cart,
@@ -2261,9 +2635,9 @@ function renderCart() {
   const checkoutBtn = $('#checkoutBtn');
   if (checkoutBtn) checkoutBtn.disabled = cartBlocked;
   const badge = $('#cartCount');
-  badge.textContent = count;
-  badge.classList.toggle('show', count > 0);
+  if (badge) { badge.textContent = count; badge.classList.toggle('show', count > 0); }
   localStorage.setItem('sp-cart', JSON.stringify(cart));
+  if (souqnaHooks.onCartChange) { try { souqnaHooks.onCartChange(); } catch (_) {} }
 }
 /* Skeleton screens (perf item 1): the grid shows skeleton cards from
  * page load until the first catalog render replaces them; the product
@@ -2277,8 +2651,9 @@ function renderGridSkeleton() {
       <div class="product-body"><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
     </article>`).join('');
 }
-function addToCart(id) {
-  cart[id] = (cart[id] || 0) + 1;
+function addToCart(id, qty) {
+  const n = Math.max(1, Math.min(20, Math.floor(Number(qty) || 1)));
+  cart[id] = Math.min(20, (cart[id] || 0) + n);
   funnelRecorded = false; // cart activity resumes the heartbeat
   noteActivity();
   renderCart();
@@ -2293,6 +2668,14 @@ function addToCart(id) {
 function changeQty(id, delta) {
   const next = (cart[id] || 0) + delta;
   if (next <= 0) { delete cart[id]; delete lineAvailabilityMap[id]; } else cart[id] = next;
+  renderCart();
+  saveDraftLocal();
+  scheduleDraftSync();
+  refreshCartAvailability();
+}
+function removeFromCart(id) {
+  delete cart[id];
+  delete lineAvailabilityMap[id];
   renderCart();
   saveDraftLocal();
   scheduleDraftSync();
@@ -2361,6 +2744,7 @@ function openCart(open) {
 let toastTimer;
 function toast(msg) {
   const el = $('#toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
@@ -2633,6 +3017,7 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
     if (customer.phone2 && !isValidEgyptianMobile(customer.phone2)) return 'رقم الموبايل الاحتياطي مش صحيح';
     if (!customer.governorate || String(customer.governorate).trim().length === 0) return 'اختار المحافظة';
     if (!customer.detailedAddress || String(customer.detailedAddress).trim().length === 0) return 'اكتب العنوان بالتفصيل';
+    if (customer.city !== undefined && customer.city !== null && String(customer.city).trim().length === 0) return 'اكتب المدينة';
     if (!customer.address || String(customer.address).trim().length === 0) return 'اكتب العنوان';
     if (!Array.isArray(items) || items.length === 0) return 'السلة فارغة';
     const distinct = new Set(items.map((l) => String(l.productId || ''))).size;
@@ -2794,6 +3179,7 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
       customerPhone2: customer.phone2 ? String(customer.phone2).trim() : null,
       governorate: String(customer.governorate).trim(),
       detailedAddress: String(customer.detailedAddress).trim(),
+      city: (customer.city && String(customer.city).trim()) ? String(customer.city).trim().slice(0, 100) : null,
       customerAddress: String(customer.address).trim(),
       items: lines.map((l) => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qty, basePrice: l.basePrice })),
       subtotal,
@@ -2807,7 +3193,7 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
       createdBy: null,
       shippingCompanyId: null,
       trackingNumber: null,
-      notes: null,
+      notes: customer.notes ? String(customer.notes).slice(0, 500) : null,
       createdAt: now,
       updatedAt: now,
       acceptedAt: null,
@@ -2990,6 +3376,8 @@ async function submitOrder(customer) {
         governorate: customer.governorate || '',
         detailedAddress: customer.detailedAddress || '',
         address: customer.addr,
+        city: customer.city || '',
+        notes: customer.notes || null,
       },
       seenPrices,
       seenBasePrices,
@@ -3025,11 +3413,18 @@ async function submitOrder(customer) {
     saveCustomer({
       name: customer.name, phone: customer.phone, phone2: customer.phone2 || null,
       governorate: customer.governorate || '', detailedAddress: customer.detailedAddress || '',
-      address: customer.addr,
+      city: customer.city || '', address: customer.addr,
     });
     ordering = false;
-    closeModal();
-    showJourney();
+    if (SOUQNA_SHELL) {
+      /* No modal / journey overlay in this shell — the adapter shows
+       * the success view with the real order number + amountDue. */
+      souqnaDiag('info', 'order_success', { orderId: order.id, amountDue: order.amountDue });
+      if (souqnaHooks.onOrderSuccess) souqnaHooks.onOrderSuccess(order);
+    } else {
+      closeModal();
+      showJourney();
+    }
   } catch (e) {
     ordering = false;
     /* Structured errors from the transaction (OrderError.code) or a
@@ -3045,6 +3440,31 @@ async function submitOrder(customer) {
     /* Record the failure on the attempt doc (one update per failed
      * checkout — §11), then handle the error for the customer. */
     await recordAttemptFailure(code || 'UNKNOWN', { seenPrices, seenBasePrices, seenDeliveryFee }, details);
+    if (SOUQNA_SHELL) {
+      /* Same price/fee refresh as the old path below, but the result
+       * goes to the adapter (checkout summary / cart view) instead of
+       * the modal — no #modal / #cartDrawer exists in this shell. */
+      souqnaDiag('error', 'order_failed', { code: code || 'UNKNOWN' });
+      if (code === 'PRICE_CHANGED' || code === 'TOTAL_CHANGED' || code === 'FEE_CHANGED') {
+        const current = details.currentPrices || {};
+        for (const [id, price] of Object.entries(current)) {
+          const p = products.find((x) => x.id === id);
+          if (p) p.price = price;
+        }
+        const currentBases = details.currentBasePrices || {};
+        for (const [id, basePrice] of Object.entries(currentBases)) {
+          const p = products.find((x) => x.id === id);
+          if (p) p.basePrice = basePrice;
+        }
+        if (details.currentFee !== undefined && details.currentFee !== null) {
+          deliveryFee = details.currentFee;
+        }
+        renderProducts();
+        renderCart();
+      }
+      if (souqnaHooks.onOrderError) souqnaHooks.onOrderError({ code: code || 'UNKNOWN', message: (e && e.message) || '', details });
+      return;
+    }
     if (code === 'PRICE_CHANGED' || code === 'TOTAL_CHANGED' || code === 'FEE_CHANGED') {
       /* Prices/fee/total changed since the review loaded: update the
        * loaded prices AND fee from the transaction's current values
@@ -3200,6 +3620,11 @@ function applyTheme() {
 
 /* ---------- events ---------- */
 document.addEventListener('click', (e) => {
+  /* Template mode owns the visible store: the old delegation must
+   * run for the classic wrap's cards, so the Souqna gate lifts
+   * while a template is active (the adapter's own delegation
+   * returns early in template mode). */
+  if (SOUQNA_SHELL && !templateModeActive) return;
   const car = e.target.closest('[data-carousel]');
   if (car) { stepPromoCarousel(car.dataset.carousel, Number(car.dataset.dir || 1)); return; }
   const add = e.target.closest('[data-add]');
@@ -3223,11 +3648,13 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#modalClose')) { closeModal(); return; }
   if (e.target === $('#modal')) { closeModal(); return; }
 });
-$('#cartToggle').addEventListener('click', () => openCart(true));
-$('#cartClose').addEventListener('click', () => openCart(false));
-$('#scrim').addEventListener('click', () => openCart(false));
-$('#checkoutBtn').addEventListener('click', () => {
-  if (cartLines().length === 0) { toast('السلة فارغة حالياً'); return; }
+/* Shared by the old checkout button and the Souqna adapter: creates
+ * the attempt + client order id and opens the checkout. Returns false
+ * when the cart is empty or a line is unorderable. The adapter calls
+ * this when entering its checkout view; the old shell calls it from
+ * #checkoutBtn and then opens the info modal. */
+function beginCheckoutAttempt() {
+  if (cartLines().length === 0) { toast('السلة فارغة حالياً'); return false; }
   /* [OOS] Early block: an unorderable line stops checkout BEFORE the
    * customer fills in any details — the cart already shows the red
    * line; this is the guard for a stale availability map. */
@@ -3235,7 +3662,7 @@ $('#checkoutBtn').addEventListener('click', () => {
     const av = lineAvailabilityMap[l.p.id];
     return av && av.state !== 'ok';
   });
-  if (blockedNow) { toast('في منتجات خلصت من المخزون — شيلها أو قلل الكمية'); openCart(true); return; }
+  if (blockedNow) { toast('في منتجات خلصت من المخزون — شيلها أو قلل الكمية'); if (!SOUQNA_SHELL) openCart(true); return false; }
   recordStep('checkout');
   journeyNoteCheckoutStart();
   // Attempt doc WITHOUT contact on checkout open — contact comes only
@@ -3248,33 +3675,28 @@ $('#checkoutBtn').addEventListener('click', () => {
     clientOrderId = newClientOrderId();
     localStorage.setItem('sp-checkout', clientOrderId);
   }
-  setDoc(doc(db, 'analytics', 'attempts', 'items', attemptId),
-    { startedAt: serverTimestamp(), ordered: false, clientOrderId,
-      templateId: activeTemplateId, templateVersion: activeTemplateVersion,
-      shellVersion: SHELL_VERSION }, { merge: true }).catch(() => {});
+  // Journey 5: no attempt doc from a preview visit — the attempt
+  // ids stay local-only (a reload reuses them, still no write).
+  if (!isPreviewMode) {
+    setDoc(doc(db, 'analytics', 'attempts', 'items', attemptId),
+      { startedAt: serverTimestamp(), ordered: false, clientOrderId,
+        templateId: activeTemplateId, templateVersion: activeTemplateVersion,
+        shellVersion: SHELL_VERSION }, { merge: true }).catch(() => {});
+  }
   funnelRecorded = true; // heartbeat stops; resumes on cart/checkout activity
   noteActivity();
-  openCart(false);
-  showInfoForm();
-});
-$('#searchToggle').addEventListener('click', () => {
-  const bar = $('#searchBar');
-  bar.classList.toggle('open');
-  if (bar.classList.contains('open')) $('#searchInput').focus();
-});
+  return true;
+}
+/* Old-shell bindings only: every one of these ids is absent from the
+ * Souqna shell, and an unguarded .addEventListener on null would kill
+ * the whole module at load. Wrapped in bindOldShellChrome so the
+ * classic wrap can bind the same controls after it injects them
+ * (bindClassicChrome) — at module load these ids are absent and the
+ * guards skip everything. */
 /* Search is debounced (perf item 2): every keystroke used to
  * re-filter and re-render the grid immediately. 250 ms of quiet
  * before the filter runs; there is no autocomplete to debounce. */
 let searchDebounceTimer;
-$('#searchInput').addEventListener('input', (e) => {
-  const value = e.target.value.trim().toLowerCase();
-  clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => {
-    searchQuery = value;
-    gridExpanded = false;
-    renderProducts();
-  }, 250);
-});
 /* Price filter (min/max) + sort by price. An empty or invalid bound
  * means "no limit". The price inputs are debounced like search (they
  * run the same re-filter + re-render); sort is a change event and
@@ -3284,28 +3706,61 @@ function debouncedPriceFilter() {
   clearTimeout(priceFilterDebounceTimer);
   priceFilterDebounceTimer = setTimeout(() => { gridExpanded = false; renderProducts(); }, 250);
 }
-const priceMinInput = $('#priceMin');
-if (priceMinInput) priceMinInput.addEventListener('input', (e) => {
-  const v = Number(e.target.value);
-  priceMin = (e.target.value === '' || !Number.isFinite(v) || v < 0) ? null : v;
-  debouncedPriceFilter();
-});
-const priceMaxInput = $('#priceMax');
-if (priceMaxInput) priceMaxInput.addEventListener('input', (e) => {
-  const v = Number(e.target.value);
-  priceMax = (e.target.value === '' || !Number.isFinite(v) || v < 0) ? null : v;
-  debouncedPriceFilter();
-});
-const sortSelect = $('#sortSelect');
-if (sortSelect) sortSelect.addEventListener('change', (e) => {
-  sortMode = ['price-asc', 'price-desc'].includes(e.target.value) ? e.target.value : 'none';
-  gridExpanded = false;
-  renderProducts();
-});
-$('#themeToggle').addEventListener('click', () => {
-  theme = theme === 'dark' ? 'light' : 'dark';
-  applyTheme();
-});
+function bindOldShellChrome() {
+  const cartToggleEl = $('#cartToggle');
+  if (cartToggleEl) cartToggleEl.addEventListener('click', () => openCart(true));
+  const cartCloseEl = $('#cartClose');
+  if (cartCloseEl) cartCloseEl.addEventListener('click', () => openCart(false));
+  const scrimEl = $('#scrim');
+  if (scrimEl) scrimEl.addEventListener('click', () => openCart(false));
+  const checkoutBtnEl = $('#checkoutBtn');
+  if (checkoutBtnEl) checkoutBtnEl.addEventListener('click', () => {
+    if (!beginCheckoutAttempt()) return;
+    openCart(false);
+    showInfoForm();
+  });
+  const searchToggleEl = $('#searchToggle');
+  if (searchToggleEl) searchToggleEl.addEventListener('click', () => {
+    const bar = $('#searchBar');
+    if (!bar) return;
+    bar.classList.toggle('open');
+    if (bar.classList.contains('open')) { const si = $('#searchInput'); if (si) si.focus(); }
+  });
+  const searchInputEl = $('#searchInput');
+  if (searchInputEl) searchInputEl.addEventListener('input', (e) => {
+    const value = e.target.value.trim().toLowerCase();
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchQuery = value;
+      gridExpanded = false;
+      renderProducts();
+    }, 250);
+  });
+  const priceMinInput = $('#priceMin');
+  if (priceMinInput) priceMinInput.addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    priceMin = (e.target.value === '' || !Number.isFinite(v) || v < 0) ? null : v;
+    debouncedPriceFilter();
+  });
+  const priceMaxInput = $('#priceMax');
+  if (priceMaxInput) priceMaxInput.addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    priceMax = (e.target.value === '' || !Number.isFinite(v) || v < 0) ? null : v;
+    debouncedPriceFilter();
+  });
+  const sortSelect = $('#sortSelect');
+  if (sortSelect) sortSelect.addEventListener('change', (e) => {
+    sortMode = ['price-asc', 'price-desc'].includes(e.target.value) ? e.target.value : 'none';
+    gridExpanded = false;
+    renderProducts();
+  });
+  const themeToggleEl = $('#themeToggle');
+  if (themeToggleEl) themeToggleEl.addEventListener('click', () => {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    applyTheme();
+  });
+}
+bindOldShellChrome();
 
 /* ---------- saved customer (sp-customer) ----------
  * The checkout info (name/phone/address) is saved here when an
@@ -3326,6 +3781,7 @@ function loadSavedCustomer() {
       phone2: typeof c.phone2 === 'string' ? c.phone2 : '',
       governorate: typeof c.governorate === 'string' ? c.governorate : '',
       detailedAddress: typeof c.detailedAddress === 'string' ? c.detailedAddress : '',
+      city: typeof c.city === 'string' ? c.city : '',
       address: typeof c.address === 'string' ? c.address : '',
     };
   } catch (_) {
@@ -3340,6 +3796,7 @@ function saveCustomer(customer) {
       phone2: customer.phone2 || '',
       governorate: customer.governorate || '',
       detailedAddress: customer.detailedAddress || '',
+      city: customer.city || '',
       address: customer.address || customer.addr || '',
     }));
   } catch (_) { /* storage unavailable — pre-fill just won't happen */ }
@@ -3364,6 +3821,9 @@ function prefillFeedbackForm() {
  * phone, message, createdAt. Admin reads the cards; spam is deleted
  * from the admin apps. */
 async function submitFeedbackForm(e) {
+  // No feedback write from a preview visit (the form is dead in
+  // this shell, but the guard must be here if it ever comes back).
+  if (isPreviewMode) return;
   if (e && e.preventDefault) e.preventDefault();
   const resultEl = $('#fbResult');
   const showResult = (msg, ok) => {
@@ -3434,7 +3894,8 @@ if ('IntersectionObserver' in window) {
   }
 }
 window.addEventListener('scroll', () => {
-  $('#topbar').classList.toggle('scrolled', window.scrollY > 20);
+  const topbar = $('#topbar');
+  if (topbar) topbar.classList.toggle('scrolled', window.scrollY > 20);
 }, { passive: true });
 
 /* Subtle parallax on hero card (original behaviour) */
@@ -3454,7 +3915,8 @@ if (heroCard && matchMedia('(pointer: fine)').matches) {
  * in parallel in one Promise.all — same reads, same total count, no
  * new reads per visit, no cache added. Each step still fails
  * independently into its existing fallback. */
-$('#year').textContent = new Date().getFullYear();
+const yearEl = $('#year');
+if (yearEl) yearEl.textContent = new Date().getFullYear();
 applyTheme();
 renderCart();
 renderGridSkeleton();
@@ -3498,10 +3960,12 @@ async function boot() {
       if (dSnap.exists() && dSnap.data()) design = dSnap.data();
     } catch (_) {}
   })();
-  /* Active template (pointer -> template doc -> classic.json ->
-   * built-in classic). Loaded before applyDesign so the template's
-   * section toggles apply with the design toggles. */
-  const loadTemplate = loadActiveTemplate();
+  /* Shell mode (pointer -> template doc -> classic.json ->
+   * built-in classic, or 'souqna' for this shell; ?preview= wins).
+   * Loaded before applyDesign so the template's section toggles
+   * apply with the design toggles. Souqna shell: bootSouqnaShell
+   * above; the old shell keeps loadActiveTemplate. */
+  const loadTemplate = SOUQNA_SHELL ? bootSouqnaShell() : loadActiveTemplate();
   const loadCatalog = (async () => {
     try {
       const catsSnap = await getDocs(query(collection(db, 'categories'), orderBy('createdAt')));
@@ -3521,9 +3985,33 @@ async function boot() {
   const loadGov = loadGovernorates().catch(() => {});
   const loadQ = loadQuota().catch(() => {});
   await Promise.all([loadSettings, loadHomepage, loadDesign, loadTemplate, loadCatalog, loadGov, loadQ]);
+  const shellResult = await loadTemplate;
+  // Preview-closed renders nothing but the closed screen: never
+  // fetch the catalog into the DOM or render the store behind it.
+  if (shellResult === 'preview-closed') return;
   applyBrand();
   applyLogoMark();
-  if (activeBundleManifest) {
+  if (shellResult === 'classic' || shellResult === 'bundle') {
+    // Template mode: the visible store is the template, not Souqna.
+    // Re-fill it from the loaded catalog (the loader injected with
+    // an empty catalog) and stop here — the adapter never becomes
+    // ready and never renders the hidden Souqna views.
+    if (shellResult === 'bundle') {
+      applyHero();
+      renderBundleData();
+    } else {
+      renderClassicData();
+    }
+    observeReveals();
+    refreshCartAvailability();
+    return;
+  }
+  if (SOUQNA_SHELL) {
+    /* The adapter renders categories/products/cart from the bridge;
+     * the old fixed-DOM renderers have no targets in this shell
+     * (renderAll delegates to the adapter's onCatalog hook). */
+    renderAll();
+  } else if (activeBundleManifest) {
     // Bundle path: the bundle hero wins (applyHero skips the
     // homepage hero fields) and the slot contract fills the mounts.
     // The fixed-DOM renderers do not run on this path.
@@ -3537,5 +4025,88 @@ async function boot() {
   }
   observeReveals();
   refreshCartAvailability();
+  if (window.SouqnaApp) {
+    window.SouqnaApp.ready = true;
+    souqnaDiag('info', 'boot_complete', { products: products.length, categories: categories.length, preview: isPreviewMode, souqna: SOUQNA_SHELL });
+    try {
+      window.dispatchEvent(new CustomEvent('souqna:ready', { detail: { products: products.length, categories: categories.length } }));
+    } catch (_) {}
+  }
 }
+
+/* ---------- Souqna adapter bridge (window.SouqnaApp) ----------
+ * The adapter (souqna-adapter.js) is a classic script with no module
+ * access, so app.js exposes exactly the functions it needs here.
+ * Nothing in this bridge duplicates backend logic: pricing is
+ * currentPricing()/computePricing, orders go through submitOrder/
+ * placeOrderTx, drafts through saveDraftLocal/syncDraftToServer.
+ * `sortMode: 'featured'` maps to the app.js 'none' (catalog order);
+ * the adapter applies featured-first-then-newest itself. */
+window.SouqnaApp = {
+  ready: false,
+  isSouqna: SOUQNA_SHELL,
+  isTemplateMode: () => templateModeActive,
+  getProducts: () => products,
+  getCategories: () => categories,
+  getProduct: (id) => products.find((x) => x.id === id) || null,
+  getVisibleProducts: () => visibleProducts(),
+  getState: () => ({
+    searchQuery, filter, sortMode,
+    isPreviewMode,
+    deliveryFee, freeDeliveryThreshold,
+    brandName: window.__brandName || null,
+    tagline: window.__brandTag || null,
+    logoImageUrl: window.__logoImageUrl || null,
+    cartCount: cartLines().reduce((s, i) => s + i.qty, 0),
+  }),
+  setSearch: (q) => { searchQuery = String(q || '').trim().toLowerCase(); gridExpanded = false; },
+  setFilter: (id) => { filter = id || 'all'; gridExpanded = false; },
+  setSortMode: (m) => {
+    sortMode = (m === 'price-asc' || m === 'price-desc') ? m : 'none';
+    gridExpanded = false;
+  },
+  getCartLines: () => cartLines(),
+  getPricing: () => currentPricing(),
+  addToCart: (id, qty) => addToCart(id, qty),
+  changeQty: (id, delta) => changeQty(id, delta),
+  removeFromCart: (id) => removeFromCart(id),
+  getAvailability: async (id, qty) => {
+    const inv = await getProductAvailability(id);
+    return lineAvailability(Math.max(0, inv.stock - inv.reserved), qty || 1);
+  },
+  getCartAvailability: async () => {
+    await refreshCartAvailability();
+    return { ...lineAvailabilityMap };
+  },
+  getCartAvailabilitySync: (id) => lineAvailabilityMap[id] || { state: 'ok', availableQty: 0 },
+  getGovernorates: () => loadGovernorates(),
+  governorateName: (id) => governorateName(id),
+  isValidEgyptianMobile: (p) => isValidEgyptianMobile(p),
+  normalizeEgyptianMobile: (p) => normalizeEgyptianMobile(p),
+  money: (n) => money(n),
+  esc: (s) => esc(s),
+  coverUrl: (p) => coverUrl(p),
+  productImages: (p) => productImages(p),
+  deliveryUrl: (u) => deliveryUrl(u),
+  salePercent: (p) => salePercent(p),
+  isOnSale: (p) => isOnSale(p),
+  getLocalDraft: () => readLocalDraft(),
+  getSavedCustomer: () => loadSavedCustomer(),
+  onDraftFieldInput: () => onDraftFieldInput(),
+  saveDraftLocal: () => saveDraftLocal(),
+  syncDraftToServer: () => syncDraftToServer(),
+  beginCheckout: () => beginCheckoutAttempt(),
+  submitOrder: (customer) => submitOrder(customer),
+  isOrdering: () => ordering,
+  isPreviewMode: () => isPreviewMode,
+  toast: (msg) => toast(msg),
+  recordView: (id) => journeyNoteView(id),
+  recordAdd: (id) => journeyNoteAdd(id),
+  recordCheckoutStart: () => journeyNoteCheckoutStart(),
+  refreshCatalog: () => refreshCatalog(),
+  onCatalog: (cb) => { souqnaHooks.onCatalog = cb; },
+  onCartChange: (cb) => { souqnaHooks.onCartChange = cb; },
+  onOrderSuccess: (cb) => { souqnaHooks.onOrderSuccess = cb; },
+  onOrderError: (cb) => { souqnaHooks.onOrderError = cb; },
+};
 boot();
