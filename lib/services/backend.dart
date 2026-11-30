@@ -1166,7 +1166,8 @@ class Backend {
     'preparing': ['ready', 'cancelled'],
     'ready': ['in_transit', 'cancelled'],
     'in_transit': ['delivered'],
-    'delivered': [],
+    'delivered': ['returned'],
+    'returned': ['cancelled'],
     'cancelled': ['new'],
     'expired': [],
   };
@@ -1181,6 +1182,7 @@ class Backend {
     'ready': 'جاهز',
     'in_transit': 'في الطريق',
     'delivered': 'تم التوصيل',
+    'returned': 'مرتجع',
     'cancelled': 'ملغي',
     'expired': 'منتهي',
   };
@@ -1207,6 +1209,27 @@ class Backend {
     final from = (order['status'] ?? '') as String;
     if (!isAllowedOrderTransition(from, status)) {
       throw BackendException('مينفعش تنقل الطلب من ${orderStatusLabels[from] ?? from} لـ ${orderStatusLabels[status] ?? status}');
+    }
+    if (status == 'cancelled' && from == 'returned') {
+      // Non-stock cancel (1.1.9, M-N12): the goods already came back
+      // to stock on the return, so cancelling a returned order moves
+      // NO stock — no reservation release, no order_cancel movement.
+      // Status + cancelledAt + cancelledFromReturned stamp only
+      // (audited batch, like the pure-status steps below).
+      final orderUpdate = <String, dynamic> {
+        'status': 'cancelled',
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelledFromReturned': true,
+      };
+      await _auditedBatch(
+        writes: {'orders/$id': orderUpdate},
+        sensitive: {'orders/$id': {'status': 'cancelled'}},
+        operation: 'status_change',
+        oldValues: {'orders/$id': {'status': from}},
+        topNewValues: {'status': 'cancelled'},
+      );
+      Diagnostics.instance.log('Order $id: returned -> cancelled (non-stock)');
+      return;
     }
     if (status == 'cancelled' || status == 'delivered' || status == 'expired') {
       await _stockMovingTransition(
@@ -1303,11 +1326,24 @@ class Backend {
       };
       final documents = <Map<String, dynamic>>[];
       final items = (fresh['items'] as List<dynamic>? ?? []);
+      // Aggregate duplicate lines for the same product BEFORE any
+      // read/write (1.1.9, M2): one read/write per product, so a
+      // duplicated line can't overwrite the first line's release
+      // (Firestore transaction reads don't see the transaction's own
+      // earlier writes — a second per-line read would return the
+      // pre-transaction value and the second write would clobber the
+      // first). One movement per product, with the summed qty.
+      final qtyByProduct = <String, int> {};
       for (final line in items) {
         final m = line as Map<String, dynamic>;
         final productId = (m['productId'] ?? '') as String;
         final qty = ((m['qty'] ?? 0) as num).toInt();
         if (productId.isEmpty || qty <= 0) continue;
+        qtyByProduct[productId] = (qtyByProduct[productId] ?? 0) + qty;
+      }
+      for (final entry in qtyByProduct.entries) {
+        final productId = entry.key;
+        final qty = entry.value;
         final invRef = db.collection('inventory').doc(productId);
         final invSnap = await tx.get(invRef);
         final inv = invSnap.data() ?? {};
