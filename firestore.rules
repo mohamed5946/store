@@ -283,6 +283,32 @@ service cloud.firestore {
           == ((request.resource.data.stock - request.resource.data.reserved) > 0);
     }
 
+    /* 1.1.9 — return-request helpers (real functions, not comments).
+     * orderRole() reads the writer's role from admins/{uid};
+     * isOrderStatusChanger() is the flag-write gate (both spellings
+     * of the sales-manager role; customer-replies EXCLUDED in v1). */
+    function orderRole() {
+      return request.auth != null
+        ? get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role
+        : null;
+    }
+    function isOrderStatusChanger() {
+      return orderRole() in ['owner', 'admin', 'manager', 'sales-manager'];
+    }
+
+    /* 1.1.9 — return window: approval is judged from the REQUEST
+     * date (returnRequested.at), not the approval date (gate 2-d).
+     * Called ONLY when the write changes status to 'returned'; flag
+     * write/clear (from == to) is exempt from the window check. */
+    function returnWindowOk(order, req) {
+      let flag = order.get('returnRequested', null);
+      let at = flag != null ? flag.get('at', null) : null;
+      let deliveredAt = order.get('deliveredAt', null);
+      let inWindow = deliveredAt is timestamp && at is timestamp && at - deliveredAt <= duration('14d');
+      let lateOverride = req.get('returnOverride', false) == true && isAdmin();
+      return inWindow || lateOverride;
+    }
+
     /* The unified order state machine (v1.4 Decision 23). */
     function orderTransitionOk() {
       let from = resource.data.status;
@@ -293,6 +319,8 @@ service cloud.firestore {
         || (from == 'preparing' && to in ['ready', 'cancelled'])
         || (from == 'ready' && to in ['in_transit', 'cancelled'])
         || (from == 'in_transit' && to == 'delivered')
+        || (from == 'delivered' && to == 'returned')
+        || (from == 'returned' && to == 'cancelled')
         || (from == 'cancelled' && to == 'new');
     }
 
@@ -1230,13 +1258,88 @@ service cloud.firestore {
       allow get: if isAdminOrManager()
         || (request.auth == null && resource == null);
       allow list: if isAdminOrManager();
-      allow update: if isAdminOrManager()
-        && orderTransitionOk()
+      allow update: if
+        orderTransitionOk()
         && (!('status' in request.resource.data)
-          || request.resource.data.status in ['new', 'accepted', 'preparing', 'ready', 'in_transit', 'delivered', 'cancelled', 'expired'])
+          || request.resource.data.status in ['new', 'accepted', 'preparing', 'ready', 'in_transit', 'delivered', 'cancelled', 'expired', 'returned'])
         && (!('paymentStatus' in request.resource.data)
           || request.resource.data.paymentStatus in ['cod_pending', 'cod_paid', 'cod_refused', 'cod_failed'])
-        && hasAudit(request.resource.data.get('operationId', null), 'orders', doc, changedUpdate());
+        && hasAudit(request.resource.data.get('operationId', null), 'orders', doc, changedUpdate())
+        && (
+          // Branch A: approve -> 'returned' (from != to, isAdmin(),
+          // pending returnRequested in resource.data, flag cleared in
+          // the same write, returnWindowOk(resource.data,
+          // request.resource.data), cancelledFromReturned unchanged,
+          // returnOverride deliberately unconstrained — it is stamped
+          // in the same late-approval write (D5/B4).
+          (request.resource.data.status == 'returned'
+           && resource.data.status != 'returned'
+           && isAdmin()
+           && resource.data.get('returnRequested', null) != null
+           && request.resource.data.get('returnRequested', null) == null
+           && returnWindowOk(resource.data, request.resource.data)
+           && request.resource.data.get('cancelledFromReturned', null)
+                == resource.data.get('cancelledFromReturned', null))
+          ||
+          // Branch B: flag write (return request) — status unchanged,
+          // current status MUST be 'delivered' (M1), flag was null,
+          // flag now non-null, isOrderStatusChanger(),
+          // cancelledFromReturned + returnOverride unchanged.
+          (request.resource.data.status == resource.data.status
+           && resource.data.status == 'delivered'
+           && resource.data.get('returnRequested', null) == null
+           && request.resource.data.get('returnRequested', null) != null
+           && isOrderStatusChanger()
+           && request.resource.data.get('cancelledFromReturned', null)
+                == resource.data.get('cancelledFromReturned', null)
+           && request.resource.data.get('returnOverride', null)
+                == resource.data.get('returnOverride', null))
+          ||
+          // Branch C: flag clear (reject/withdraw) — status unchanged,
+          // flag was present, flag now null, requester (via
+          // .get('by', null) — NOT direct .by) or isAdmin(),
+          // cancelledFromReturned/returnOverride unchanged.
+          (request.resource.data.status == resource.data.status
+           && resource.data.get('returnRequested', null) != null
+           && request.resource.data.get('returnRequested', null) == null
+           && (request.auth.uid == resource.data.get('returnRequested', null).get('by', null)
+               || isAdmin())
+           && request.resource.data.get('cancelledFromReturned', null)
+                == resource.data.get('cancelledFromReturned', null)
+           && request.resource.data.get('returnOverride', null)
+                == resource.data.get('returnOverride', null))
+          ||
+          // Branch D: any other update — isAdminOrManager(), no change
+          // to 'returned', no returned->cancelled, no cancelled->new
+          // when cancelledFromReturned == true, returnRequested /
+          // cancelledFromReturned / returnOverride unchanged.
+          (isAdminOrManager()
+           && !(request.resource.data.status == 'returned'
+                && resource.data.status != 'returned')
+           && !(resource.data.status == 'returned'
+                && request.resource.data.status == 'cancelled')
+           && !(resource.data.status == 'cancelled'
+                && request.resource.data.status == 'new'
+                && resource.data.get('cancelledFromReturned', false) == true)
+           && request.resource.data.get('returnRequested', null)
+                == resource.data.get('returnRequested', null)
+           && request.resource.data.get('cancelledFromReturned', null)
+                == resource.data.get('cancelledFromReturned', null)
+           && request.resource.data.get('returnOverride', null)
+                == resource.data.get('returnOverride', null))
+          ||
+          // Branch E: returned->cancelled with cancelledFromReturned
+          // == true, isAdmin() only, returnRequested/returnOverride
+          // unchanged.
+          (request.resource.data.status == 'cancelled'
+           && resource.data.status == 'returned'
+           && isAdmin()
+           && request.resource.data.get('cancelledFromReturned', null) == true
+           && request.resource.data.get('returnRequested', null)
+                == resource.data.get('returnRequested', null)
+           && request.resource.data.get('returnOverride', null)
+                == resource.data.get('returnOverride', null))
+        );
       allow delete: if isAdmin() && hasDeleteAudit('orders', doc);
     }
 
