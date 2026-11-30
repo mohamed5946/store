@@ -1216,7 +1216,7 @@ class Backend {
       // NO stock — no reservation release, no order_cancel movement.
       // Status + cancelledAt + cancelledFromReturned stamp only
       // (audited batch, like the pure-status steps below).
-      final orderUpdate = <String, dynamic> {
+      final orderUpdate = <String, dynamic>{
         'status': 'cancelled',
         'cancelledAt': FieldValue.serverTimestamp(),
         'cancelledFromReturned': true,
@@ -1333,7 +1333,7 @@ class Backend {
       // earlier writes — a second per-line read would return the
       // pre-transaction value and the second write would clobber the
       // first). One movement per product, with the summed qty.
-      final qtyByProduct = <String, int> {};
+      final qtyByProduct = <String, int>{};
       for (final line in items) {
         final m = line as Map<String, dynamic>;
         final productId = (m['productId'] ?? '') as String;
