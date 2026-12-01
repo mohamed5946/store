@@ -12,12 +12,16 @@
   'use strict';
 
   var VIEWS = ['home', 'product', 'cart', 'checkout', 'success'];
-  var SORT_OPTIONS = [
-    { id: 'featured', name: 'الأكثر شعبية' },
-    { id: 'price-asc', name: 'السعر: من الأقل للأعلى' },
-    { id: 'price-desc', name: 'السعر: من الأعلى للأقل' },
-    { id: 'discount', name: 'أكبر خصم' },
-  ];
+  /* Sort labels come from the live store copy (read at call time):
+   * the dropdown is rebuilt from these on every buildSortDropdown. */
+  function sortOptions() {
+    return [
+      { id: 'featured', name: ct('sortFeatured') || 'الأكثر شعبية' },
+      { id: 'price-asc', name: ct('sortPriceAsc') || 'السعر: من الأقل للأعلى' },
+      { id: 'price-desc', name: ct('sortPriceDesc') || 'السعر: من الأعلى للأقل' },
+      { id: 'discount', name: ct('sortDiscount') || 'أكبر خصم' },
+    ];
+  }
   var DELIVERY_GOV_KEY = 'sp-delivery-gov';
 
   var bridge = null;
@@ -61,6 +65,19 @@
     el.textContent = msg;
     el.classList.add('show');
     setTimeout(function () { el.classList.remove('show'); }, 2200);
+  }
+  /* Store text at call time: the live copy (storeSettings/copy) when
+   * loaded, the fixed default otherwise. Never cached at boot. */
+  function ct(field, vars) {
+    try {
+      if (bridge && bridge.copyText) return bridge.copyText(field, vars);
+    } catch (_) {}
+    try {
+      if (typeof window !== 'undefined' && window.__storeCopyText) {
+        return window.__storeCopyText(field, vars);
+      }
+    } catch (_) {}
+    return '';
   }
   function toMillis(v) {
     if (v == null) return 0;
@@ -165,6 +182,9 @@
   }
 
   /* ---------- product card (design-file markup: article.card) ---------- */
+  /* CARD-RENDER-BEGIN — extracted by test/store-copy-1.1.11.test.js
+   * (vm sandbox); keep this block self-contained apart from bridge /
+   * esc / money / ct / categoryName / initialOf and the markers. */
   function cardHtml(p) {
     var cover = bridge ? bridge.coverUrl(p) : '';
     var pct = bridge ? bridge.salePercent(p) : null;
@@ -174,39 +194,55 @@
     var img = cover
       ? '<img src="' + esc(cover) + '" alt="' + esc(p.name) + '" loading="lazy" />'
       : '<span class="no-img-initial" aria-hidden="true">' + esc(initialOf(p.name)) + '</span>';
-    var priceRow = '<div class="price-row"><span class="price">' + money(p.price) + ' <small>جنيه</small></span>'
+    /* One unit source: money() already appends it, so no second
+     * «جنيه» here (card or detail) and no extra suffix on the old
+     * price. Do not touch .card-in / .imgbox overflow for this. */
+    var priceRow = '<div class="price-row"><span class="price">' + money(p.price) + '</span>'
       + (p.basePrice != null && Number(p.basePrice) > Number(p.price)
-        ? '<span class="old-price">' + money(p.basePrice) + ' جنيه</span>' : '')
+        ? '<span class="old-price">' + money(p.basePrice) + '</span>' : '')
       + '</div>';
     return '<article class="card stagger-item" data-open="' + esc(p.id) + '">'
       + '<div class="card-in">'
       + '<div class="imgbox" data-open="' + esc(p.id) + '">'
-      + (pct !== null ? '<span class="discount-badge">خصم ' + pct.toLocaleString('ar-EG') + '٪</span>' : '')
-      + (p.featured === true ? '<span class="best-badge">منتج مميز</span>' : '')
-      + (out ? '<span class="badge-oos">نفدت الكمية</span>' : '')
+      + (pct !== null ? '<span class="discount-badge">' + esc(ct('discountBadge', { pct: pct.toLocaleString('ar-EG') })) + '</span>' : '')
+      + (p.featured === true ? '<span class="best-badge">' + esc(ct('featuredBadge')) + '</span>' : '')
+      + (out ? '<span class="badge-oos">' + esc(ct('outOfStockBadge')) + '</span>' : '')
       + img
       + '</div>'
       + '<div class="body">'
       + '<span class="cat">' + esc(categoryName(p.categoryId)) + '</span>'
       + '<h3 data-open="' + esc(p.id) + '">' + esc(p.name) + '</h3>'
       + priceRow
-      + (saving > 0 ? '<span class="save-line">وفّر ' + money(saving) + '</span>' : '')
+      + (saving > 0 ? '<span class="save-line">' + esc(ct('saveLabel', { amount: money(saving) })) + '</span>' : '')
       + (out
-        ? '<button class="btn btn-primary btn-block" type="button" disabled>نفدت الكمية</button>'
-        : '<button class="btn btn-primary btn-block" type="button" data-add="' + esc(p.id) + '">أضف إلى السلة</button>')
+        ? '<button class="btn btn-primary btn-block" type="button" disabled>' + esc(ct('outOfStockBadge')) + '</button>'
+        : '<button class="btn btn-primary btn-block" type="button" data-add="' + esc(p.id) + '">' + esc(ct('addToCart')) + '</button>')
       + '</div></div></article>';
   }
+  /* CARD-RENDER-END */
 
+  /* CATEGORIES-RENDER-BEGIN — extracted by
+   * test/store-copy-1.1.11.test.js (vm sandbox); keep this block
+   * self-contained apart from $ / bridge / ct / currentCategory and
+   * the markers. */
   function renderCategories() {
     var nav = $('catNav');
     if (!nav || !bridge) return;
-    var cats = bridge.getCategories();
-    var items = [{ id: 'all', name: 'الكل' }].concat(cats);
+    /* Only categories with at least one visible product count, from
+     * the FULL catalog — never the filtered view (renderHome runs on
+     * every category click, so a filtered count would hide every
+     * category but the selected one). «الكل» always shows. */
+    var all = bridge.getProducts();
+    var cats = bridge.getCategories().filter(function (c) {
+      return all.some(function (p) { return p.categoryId === c.id && p.inStock !== false; });
+    });
+    var items = [{ id: 'all', name: ct('allCategories') || 'الكل' }].concat(cats);
     nav.innerHTML = items.map(function (c) {
       return '<button type="button" class="cat-btn' + (currentCategory === c.id ? ' active' : '')
         + '" data-cat="' + esc(c.id) + '">' + esc(c.name) + '</button>';
     }).join('');
   }
+  /* CATEGORIES-RENDER-END */
 
   function renderHome() {
     if (!bridge) return;
@@ -238,7 +274,7 @@
       var label = dealsOnly ? 'كل العروض'
         : state.searchQuery ? 'نتائج البحث عن «' + state.searchQuery + '»'
         : currentCategory !== 'all' ? categoryName(currentCategory)
-        : 'كل المنتجات';
+        : ct('gridTitleAll') || 'كل المنتجات';
       title.textContent = label + ' (' + shown.length + ')';
     }
     renderCategories();
@@ -257,19 +293,35 @@
     }
   }
 
+  /* RELATED-RENDER-BEGIN — extracted by test/store-copy-1.1.11.test.js
+   * (vm sandbox); keep this block self-contained apart from $ /
+   * bridge / productById / sortForDisplay / cardHtml /
+   * observeStagger and the markers. */
   function renderRelated(productId) {
     var grid = $('relatedGrid');
     if (!grid || !bridge) return;
+    var section = (typeof grid.closest === 'function') ? grid.closest('section') : null;
     var p = productById(productId);
-    if (!p) { grid.innerHTML = ''; return; }
+    if (!p) {
+      grid.innerHTML = '';
+      if (section) section.classList.add('hidden');
+      return;
+    }
     var same = bridge.getProducts().filter(function (x) { return x.categoryId === p.categoryId && x.id !== p.id; });
     var others = bridge.getProducts().filter(function (x) { return x.categoryId !== p.categoryId && x.id !== p.id; });
     var rel = sortForDisplay(same.concat(others)).slice(0, 4);
     grid.innerHTML = rel.map(cardHtml).join('');
     observeStagger(grid);
+    /* No related products: hide the whole section instead of showing
+     * an empty «منتجات قد تعجبك» heading. */
+    if (section) section.classList.toggle('hidden', rel.length === 0);
   }
+  /* RELATED-RENDER-END */
 
   /* ---------- product detail + FLIP zoom ---------- */
+  /* DETAIL-RENDER-BEGIN — extracted by test/store-copy-1.1.11.test.js
+   * (vm sandbox); keep this block self-contained apart from bridge /
+   * esc / money / ct / detailAvailability and the markers. */
   function specsHtml(p) {
     var specs = Array.isArray(p.specs) ? p.specs : [];
     var rows = specs.filter(function (s) {
@@ -278,7 +330,7 @@
       return '<li><b>' + esc(s.label == null ? '' : s.label) + '</b><span>' + esc(s.value == null ? '' : s.value) + '</span></li>';
     }).join('');
     if (!rows) return '';
-    return '<h3 style="margin-top:18px">المواصفات</h3><ul class="specs">' + rows + '</ul>';
+    return '<h3 style="margin-top:18px">' + esc(ct('specsTitle')) + '</h3><ul class="specs">' + rows + '</ul>';
   }
 
   function detailHtml(p) {
@@ -289,10 +341,10 @@
       ? (Number(p.basePrice) - Number(p.price)) : 0;
     var out = detailAvailability ? detailAvailability.state === 'out'
       : p.inStock === false;
-    var availLabel = out ? 'غير متوفر — نفدت الكمية'
+    var availLabel = out ? ct('outOfStockDetail')
       : detailAvailability && detailAvailability.state === 'short'
-        ? 'المتاح ' + detailAvailability.availableQty + ' بس'
-        : 'متوفر';
+        ? ct('availableQtyLabel', { qty: detailAvailability.availableQty })
+        : ct('inStockLabel');
     var bigImg = main
       ? '<img src="' + esc(main) + '" alt="' + esc(p.name) + '" />'
       : '<span class="no-img-initial" aria-hidden="true">' + esc(initialOf(p.name)) + '</span>';
@@ -300,25 +352,26 @@
       + '<div class="bigimg">' + bigImg + '</div>'
       + '<div>'
       + '<h1 style="margin:0 0 8px">' + esc(p.name) + '</h1>'
-      + '<div class="rowline"><span class="avail-badge ' + (out ? 'out' : 'in') + '">' + availLabel + '</span></div>'
-      + '<div class="price-row" style="margin:10px 0"><span class="price" style="font-size:1.4rem">' + money(p.price) + ' <small>جنيه</small></span>'
+      + '<div class="rowline"><span class="avail-badge ' + (out ? 'out' : 'in') + '">' + esc(availLabel) + '</span></div>'
+      + '<div class="price-row" style="margin:10px 0"><span class="price" style="font-size:1.4rem">' + money(p.price) + '</span>'
       + (p.basePrice != null && Number(p.basePrice) > Number(p.price)
-        ? '<span class="old-price">' + money(p.basePrice) + ' جنيه</span>' : '')
+        ? '<span class="old-price">' + money(p.basePrice) + '</span>' : '')
       + (pct !== null ? '<span class="pct-badge">' + pct.toLocaleString('ar-EG') + '٪</span>' : '')
       + '</div>'
-      + (saving > 0 ? '<div class="save-line">وفّر ' + money(saving) + '</div>' : '')
+      + (saving > 0 ? '<div class="save-line">' + esc(ct('saveLabel', { amount: money(saving) })) + '</div>' : '')
       + (p.description ? '<p style="color:var(--ink2)">' + esc(p.description) + '</p>' : '')
       + specsHtml(p)
       + '</div>'
       + '<aside>'
-      + '<div class="rowline">الدفع عند الاستلام — كاش</div>'
-      + '<div class="rowline" style="display:flex; align-items:center; gap:10px">الكمية: <span class="qty-ctrl"><button type="button" id="dMinus">−</button><span id="dQty">1</span><button type="button" id="dPlus">+</button></span></div>'
-      + '<button class="btn btn-primary btn-block" type="button" id="dAdd" style="margin-top:10px"' + (out ? ' disabled' : '') + '>أضف إلى السلة</button>'
-      + '<button class="btn btn-orange btn-block" type="button" id="dBuy" style="margin-top:8px"' + (out ? ' disabled' : '') + '>اشترِ الآن</button>'
-      + '<div class="rowline" style="margin-top:10px">استرجاع مجاني خلال 14 يوم من الاستلام.</div>'
+      + '<div class="rowline">' + esc(ct('codTitle')) + '</div>'
+      + '<div class="rowline" style="display:flex; align-items:center; gap:10px">' + esc(ct('qtyLabel')) + ' <span class="qty-ctrl"><button type="button" id="dMinus"' + (out ? ' disabled' : '') + '>−</button><span id="dQty">1</span><button type="button" id="dPlus"' + (out ? ' disabled' : '') + '>+</button></span></div>'
+      + '<button class="btn btn-primary btn-block" type="button" id="dAdd" style="margin-top:10px"' + (out ? ' disabled' : '') + '>' + esc(ct('addToCart')) + '</button>'
+      + '<button class="btn btn-orange btn-block" type="button" id="dBuy" style="margin-top:8px"' + (out ? ' disabled' : '') + '>' + esc(ct('buyNow')) + '</button>'
+      + '<div class="rowline" style="margin-top:10px">' + esc(ct('returnNote')) + '</div>'
       + '</aside>'
       + '</div>';
   }
+  /* DETAIL-RENDER-END */
 
   function renderProductDetail(id) {
     var p = productById(id);
@@ -450,6 +503,10 @@
   }
 
   /* ---------- cart ---------- */
+  /* CART-RENDER-BEGIN — extracted by test/store-copy-1.1.11.test.js
+   * (vm sandbox); keep this block self-contained apart from $ /
+   * bridge / esc / money / ct / initialOf / goToCheckout and the
+   * markers. */
   function renderCartView() {
     var panel = $('cartPanel');
     var summary = $('cartSummary');
@@ -458,8 +515,8 @@
     var pr = bridge.getPricing();
     if (panel) {
       if (lines.length === 0) {
-        panel.innerHTML = '<div class="empty-state"><h3>السلة فارغة</h3><p>لسه مضفتش أي منتج للسلة.</p>'
-          + '<button class="btn btn-primary" type="button" data-go="home">متابعة التسوق</button></div>';
+        panel.innerHTML = '<div class="empty-state"><h3>' + esc(ct('cartEmptyTitle')) + '</h3><p>' + esc(ct('cartEmptyText')) + '</p>'
+          + '<button class="btn btn-primary" type="button" data-go="home">' + esc(ct('continueShopping')) + '</button></div>';
       } else {
         panel.innerHTML = lines.map(function (l) {
           var p = l.p;
@@ -469,13 +526,16 @@
             : esc(initialOf(p.name));
           var av = bridge.getCartAvailabilitySync ? bridge.getCartAvailabilitySync(p.id) : null;
           var oosLine = !av || av.state === 'ok' ? ''
-            : av.state === 'out' ? '<div class="oos-line">المنتج خلص من المخزون</div>'
-            : '<div class="oos-line">المتاح من المنتج ده ' + av.availableQty + ' بس — قلل الكمية</div>';
+            : av.state === 'out' ? '<div class="oos-line">' + esc(ct('stockOutLine')) + '</div>'
+            : '<div class="oos-line">' + esc(ct('stockOutAvailable', { qty: av.availableQty })) + '</div>';
+          /* Quantity buttons lock with the product: no stock means
+           * no quantity change, same as the disabled add button. */
+          var qtyLocked = p.inStock === false || (av && av.state === 'out');
           return '<div class="cart-line' + (oosLine ? ' oos' : '') + '">'
             + '<div class="cart-thumb">' + thumb + '</div>'
             + '<div><h4>' + esc(p.name) + '</h4>' + oosLine
-            + '<div class="qty-actions"><span class="qty-ctrl"><button type="button" data-dec="' + esc(p.id) + '">−</button><span>' + l.qty + '</span><button type="button" data-inc="' + esc(p.id) + '">+</button></span>'
-            + ' <button class="link-btn" type="button" data-remove="' + esc(p.id) + '">حذف من السلة</button></div></div>'
+            + '<div class="qty-actions"><span class="qty-ctrl"><button type="button" data-dec="' + esc(p.id) + '"' + (qtyLocked ? ' disabled' : '') + '>−</button><span>' + l.qty + '</span><button type="button" data-inc="' + esc(p.id) + '"' + (qtyLocked ? ' disabled' : '') + '>+</button></span>'
+            + ' <button class="link-btn" type="button" data-remove="' + esc(p.id) + '">' + esc(ct('stockOutRemove')) + '</button></div></div>'
             + '<div class="line-total">' + money(p.price * l.qty) + '</div></div>';
         }).join('');
       }
@@ -483,38 +543,49 @@
     if (summary) {
       summary.innerHTML = summaryHtml(pr, true);
       var go = $('goCheckout');
-      if (go) go.addEventListener('click', goToCheckout);
+      if (go) {
+        /* An empty cart never looks check-out-able: the button stays
+         * disabled until the first product lands in the cart. */
+        go.disabled = lines.length === 0;
+        go.addEventListener('click', goToCheckout);
+      }
     }
   }
 
   function summaryHtml(pr, withCheckoutBtn) {
-    var html = '<h3 style="margin-bottom:8px">ملخص الطلب</h3>';
+    var html = '<h3 style="margin-bottom:8px">' + esc(ct('summaryTitle')) + '</h3>';
     if (pr.feeWaived) {
-      html += '<div class="ship-progress" style="color:var(--green); font-weight:700">مبروك — طلبك مؤهل للشحن المجاني</div>';
+      html += '<div class="ship-progress" style="color:var(--green); font-weight:700">' + esc(ct('freeShipYes')) + '</div>';
     } else if (pr.freeDeliveryThreshold != null && pr.subtotal > 0 && pr.subtotal < pr.freeDeliveryThreshold) {
       var remain = pr.freeDeliveryThreshold - pr.subtotal;
       var pct = Math.round((pr.subtotal / pr.freeDeliveryThreshold) * 100);
-      html += '<div class="ship-progress">أضف منتجات بقيمة <b>' + money(remain) + '</b> واحصل على <b>شحن مجاني</b><div class="bar"><i style="width:' + pct + '%"></i></div></div>';
+      /* The amount and «شحن مجاني» keep the bold emphasis they had
+       * in the fixed line; any other stored wording stays plain. */
+      var freeShipText = esc(ct('freeShipAdd', { amount: money(remain) }));
+      freeShipText = freeShipText.split(esc(money(remain))).join('<b>' + esc(money(remain)) + '</b>');
+      freeShipText = freeShipText.split('شحن مجاني').join('<b>شحن مجاني</b>');
+      html += '<div class="ship-progress">' + freeShipText + '<div class="bar"><i style="width:' + pct + '%"></i></div></div>';
     }
-    html += '<div class="summary-row"><span>المجموع الفرعي</span><span>' + money(pr.subtotal) + '</span></div>';
-    if (pr.saleSavings > 0) html += '<div class="summary-row"><span>وفّرت من العرض</span><span>' + money(pr.saleSavings) + '</span></div>';
-    html += '<div class="summary-row"><span>الشحن</span><span>' + (pr.deliveryFee === 0 ? '<span class="free">مجاني</span>' : money(pr.deliveryFee)) + '</span></div>';
-    html += '<div class="summary-row total"><span>الإجمالي المستحق عند الاستلام</span><span>' + money(pr.amountDue) + '</span></div>';
-    if (withCheckoutBtn) html += '<button class="btn btn-orange btn-block" type="button" id="goCheckout" style="margin-top:14px">إتمام الطلب</button>';
+    html += '<div class="summary-row"><span>' + esc(ct('summarySubtotal')) + '</span><span>' + money(pr.subtotal) + '</span></div>';
+    if (pr.saleSavings > 0) html += '<div class="summary-row"><span>' + esc(ct('summarySaved')) + '</span><span>' + money(pr.saleSavings) + '</span></div>';
+    html += '<div class="summary-row"><span>' + esc(ct('summaryShipping')) + '</span><span>' + (pr.deliveryFee === 0 ? '<span class="free">' + esc(ct('summaryFree')) + '</span>' : money(pr.deliveryFee)) + '</span></div>';
+    html += '<div class="summary-row total"><span>' + esc(ct('summaryTotal')) + '</span><span>' + money(pr.amountDue) + '</span></div>';
+    if (withCheckoutBtn) html += '<button class="btn btn-orange btn-block" type="button" id="goCheckout" style="margin-top:14px">' + esc(ct('checkoutBtn')) + '</button>';
     return html;
   }
+  /* CART-RENDER-END */
 
   function goToCheckout() {
     if (!bridge) return;
     var lines = bridge.getCartLines();
-    if (lines.length === 0) { toast('السلة فارغة حالياً'); return; }
+    if (lines.length === 0) { toast(ct('msgCartEmpty')); return; }
     bridge.getCartAvailability().then(function (map) {
       var blocked = lines.some(function (l) {
         var av = map[l.p.id];
         return av && av.state !== 'ok';
       });
       if (blocked) {
-        toast('في منتجات خلصت من المخزون — شيلها أو قلل الكمية');
+        toast(ct('msgStockOutCart'));
         renderCartView();
         return;
       }
@@ -575,7 +646,7 @@
       opt.setAttribute('aria-selected', opt.getAttribute('data-gov-option') === id ? 'true' : 'false');
     });
     var btn = document.querySelector('[data-dropdown="gov"] .themed-select-btn');
-    if (btn) btn.textContent = bridge ? (bridge.governorateName(id) || 'اختار المحافظة') : 'اختار المحافظة';
+    if (btn) btn.textContent = bridge ? (bridge.governorateName(id) || ct('hintGovernorate')) : ct('hintGovernorate');
   }
 
   function renderCheckoutSummary(notice) {
@@ -586,12 +657,12 @@
     var rows = lines.map(function (l) {
       return '<div class="summary-row"><span>' + esc(l.p.name) + ' × ' + l.qty + '</span><span>' + money(l.p.price * l.qty) + '</span></div>';
     }).join('');
-    host.innerHTML = '<h3 style="margin-bottom:10px">طلبك</h3>'
+    host.innerHTML = '<h3 style="margin-bottom:10px">' + esc(ct('checkoutSummaryTitle')) + '</h3>'
       + (notice ? '<p class="form-err">' + esc(notice) + '</p>' : '')
       + rows
       + summaryHtml(pr, false)
-      + '<button class="btn btn-orange btn-block" type="button" id="placeOrder" style="margin-top:14px"' + (ordering ? ' disabled' : '') + '>تأكيد الطلب — ادفع عند الاستلام</button>'
-      + '<button class="btn btn-ghost btn-block" type="button" data-go="cart" style="margin-top:8px">رجوع للسلة</button>';
+      + '<button class="btn btn-orange btn-block" type="button" id="placeOrder" style="margin-top:14px"' + (ordering ? ' disabled' : '') + '>' + esc(ct('confirmOrder')) + '</button>'
+      + '<button class="btn btn-ghost btn-block" type="button" data-go="cart" style="margin-top:8px">' + esc(ct('backToCart')) + '</button>';
     var place = $('placeOrder');
     if (place) place.addEventListener('click', function () {
       var form = $('checkoutForm');
@@ -620,13 +691,13 @@
       return !bad;
     };
     var ok = true;
-    ok = check($('fName'), !name.trim(), 'اكتب الاسم') && ok;
-    ok = check($('fPhone'), !bridge.isValidEgyptianMobile(phone), 'اكتب رقم موبايل صحيح (01xxxxxxxxx)') && ok;
-    ok = check($('fPhone2'), !!(phone2.trim() && !bridge.isValidEgyptianMobile(phone2)), 'رقم الموبايل الاحتياطي مش صحيح') && ok;
-    ok = check($('fGov'), !gov, 'اختار المحافظة') && ok;
-    ok = check($('fCity'), !city.trim(), 'اكتب المدينة أو المنطقة') && ok;
-    ok = check($('fAddress'), !address.trim(), 'اكتب العنوان بالتفصيل') && ok;
-    if (!ok) { toast(firstBad || 'راجع بيانات التوصيل'); return null; }
+    ok = check($('fName'), !name.trim(), ct('msgNameRequired')) && ok;
+    ok = check($('fPhone'), !bridge.isValidEgyptianMobile(phone), ct('msgPhoneInvalid')) && ok;
+    ok = check($('fPhone2'), !!(phone2.trim() && !bridge.isValidEgyptianMobile(phone2)), ct('msgPhone2Invalid')) && ok;
+    ok = check($('fGov'), !gov, ct('msgGovRequired')) && ok;
+    ok = check($('fCity'), !city.trim(), ct('msgCityRequired')) && ok;
+    ok = check($('fAddress'), !address.trim(), ct('msgAddressRequired')) && ok;
+    if (!ok) { toast(firstBad || ct('msgCheckData')); return null; }
     var govName = bridge.governorateName(gov);
     var addr = govName + ' — ' + city.trim() + ' — ' + address.trim();
     return {
@@ -747,7 +818,7 @@
             note = document.createElement('p');
             note.className = 'form-err';
             note.setAttribute('data-gov-not-setup', '');
-            note.textContent = 'التوصيل غير متاح حالياً — لم يتم إعداد مناطق التوصيل بعد';
+            note.textContent = ct('noDeliverySetup');
             form.appendChild(note);
           }
         }
@@ -766,7 +837,7 @@
       if (fGov) { fGov.value = id; }
       markFieldInvalid($('fGov'), false);
       if (bridge.onDraftFieldInput) bridge.onDraftFieldInput();
-    }, 'اختار المحافظة');
+    }, ct('hintGovernorate') || '— اختر المحافظة —');
   }
 
   function buildSortDropdown() {
@@ -775,11 +846,11 @@
     // native-select fallback exists, or could ever run.
     var host = document.querySelector('[data-dropdown="sort"]');
     if (!host) return;
-    buildThemedDropdown(host, SORT_OPTIONS, sortMode, function (id) { applySort(id); }, 'الأكثر شعبية');
+    buildThemedDropdown(host, sortOptions(), sortMode, function (id) { applySort(id); }, ct('sortFeatured') || 'الأكثر شعبية');
   }
 
   function applySort(id) {
-    sortMode = SORT_OPTIONS.some(function (o) { return o.id === id; }) ? id : 'featured';
+    sortMode = sortOptions().some(function (o) { return o.id === id; }) ? id : 'featured';
     if (bridge) bridge.setSortMode(sortMode);
     dealsOnly = false;
     renderHome();
@@ -796,11 +867,20 @@
       if (strong) strong.textContent = bridge.governorateName(stored) || 'مصر';
       setGovValue(stored);
     }
+    /* Escape closes the open governorate list and returns focus to
+     * the button (same close-on-Esc pattern as the modals). */
+    document.addEventListener('keydown', function (e) {
+      if (!e || e.key !== 'Escape') return;
+      var pop = document.querySelector('[data-deliver-popover]');
+      if (!pop) return;
+      pop.remove();
+      if (typeof btn.focus === 'function') btn.focus();
+    });
     btn.addEventListener('click', function () {
       var existing = document.querySelector('[data-deliver-popover]');
       if (existing) { existing.remove(); return; }
       var entries = govEntries || [];
-      if (entries.length === 0) { toast('مناطق التوصيل لسه متحددتش'); return; }
+      if (entries.length === 0) { toast(ct('msgNoDeliveryAreas')); return; }
       var pop = document.createElement('div');
       pop.className = 'themed-select-list deliver-popover';
       pop.setAttribute('data-deliver-popover', '');
@@ -816,7 +896,7 @@
           if (fGov) fGov.value = g.id;
           if (bridge.onDraftFieldInput) bridge.onDraftFieldInput();
           pop.remove();
-          toast('التوصيل إلى ' + g.name);
+          toast(ct('msgDeliverTo', { gov: g.name }));
         });
         pop.appendChild(li);
       });
@@ -921,11 +1001,11 @@
       if (add) {
         var id = add.getAttribute('data-add');
         var p = productById(id);
-        if (p && p.inStock === false) { toast('المنتج ده خلص من المخزون'); return; }
+        if (p && p.inStock === false) { toast(ct('msgStockOut')); return; }
         if (bridge) {
           bridge.addToCart(id, 1);
           if (bridge.recordAdd) bridge.recordAdd(id);
-          toast('تمت إضافة «' + (p ? p.name : 'المنتج') + '» إلى السلة');
+          toast(ct('msgAddedNamed', { name: p ? p.name : 'المنتج' }));
         }
         return;
       }
@@ -942,7 +1022,7 @@
       var rm = e.target.closest('[data-remove]');
       if (rm && bridge) {
         bridge.removeFromCart(rm.getAttribute('data-remove'));
-        toast('تم حذف المنتج من السلة');
+        toast(ct('msgRemoved'));
         renderCartView();
         return;
       }
@@ -962,16 +1042,16 @@
       }
       if (e.target.closest('#dAdd')) {
         if (!currentProductId || !bridge) return;
-        if (detailAvailability && detailAvailability.state === 'out') { toast('المنتج ده خلص من المخزون'); return; }
+        if (detailAvailability && detailAvailability.state === 'out') { toast(ct('msgStockOut')); return; }
         bridge.addToCart(currentProductId, detailQty);
         if (bridge.recordAdd) bridge.recordAdd(currentProductId);
         var p2 = productById(currentProductId);
-        toast('تمت إضافة «' + (p2 ? p2.name : 'المنتج') + '» إلى السلة');
+        toast(ct('msgAddedNamed', { name: p2 ? p2.name : 'المنتج' }));
         return;
       }
       if (e.target.closest('#dBuy')) {
         if (!currentProductId || !bridge) return;
-        if (detailAvailability && detailAvailability.state === 'out') { toast('المنتج ده خلص من المخزون'); return; }
+        if (detailAvailability && detailAvailability.state === 'out') { toast(ct('msgStockOut')); return; }
         bridge.addToCart(currentProductId, detailQty);
         if (bridge.recordAdd) bridge.recordAdd(currentProductId);
         renderCartView();
@@ -1055,9 +1135,9 @@
   function onOrderSuccess(order) {
     ordering = false;
     var no = $('successOrderNo');
-    if (no) no.textContent = 'رقم الطلب: ' + order.id;
+    if (no) no.textContent = ct('orderSuccessNo', { id: order.id });
     var txt = $('successText');
-    if (txt) txt.textContent = 'الإجمالي المستحق عند الاستلام: ' + money(order.amountDue) + ' — هندفع كاش لما الطلب يوصلك.';
+    if (txt) txt.textContent = ct('orderSuccessTotal', { amount: money(order.amountDue) });
     renderCartView();
     showView('success');
     diag('info', 'order_success', { orderId: order.id, amountDue: order.amountDue });
@@ -1069,14 +1149,14 @@
     if (place) place.disabled = false;
     var code = (err && err.code) || 'UNKNOWN';
     if (code === 'PRICE_CHANGED' || code === 'TOTAL_CHANGED' || code === 'FEE_CHANGED') {
-      renderCheckoutSummary('اتغيرت الأسعار أو الرسوم — دي الأرقام الجديدة، راجع الإجمالي وأكد تاني');
-      toast('اتغير الإجمالي — راجع الأرقام الجديدة');
+      renderCheckoutSummary(ct('msgChangedNotice'));
+      toast(ct('msgChangedToast'));
     } else if (code === 'INSUFFICIENT_STOCK') {
-      toast('المنتج ده خلص من المخزون');
+      toast(ct('msgStockOut'));
       renderCartView();
       showView('cart');
     } else {
-      toast('حصلت مشكلة — حاول تاني');
+      toast(ct('msgGenericError'));
     }
     diag('error', 'order_failed', { code: code });
   }
@@ -1084,6 +1164,14 @@
   /* ---------- init ---------- */
   function init() {
     if (!bridge) return;
+    /* The store copy can arrive after this init (boot reads it in
+     * parallel with the catalog): app.js calls this right after
+     * applyCopy so the dropdowns and the current view rebuild from
+     * the live texts instead of the fixed defaults. */
+    bridge.refreshCopyTexts = function () {
+      buildSortDropdown();
+      renderCatalog();
+    };
     bridge.onCatalog(renderCatalog);
     bridge.onCartChange(function () {
       if (currentView === 'cart') renderCartView();
@@ -1141,7 +1229,7 @@
         diag('error', 'bridge_missing', { hint: 'window.SouqnaApp never appeared — is app.js loaded before souqna-adapter.js?' });
         var title = $('gridTitle');
         if (title) title.textContent = 'تعذر تحميل المتجر';
-        toast('تعذر تحميل المتجر — اتأكد من الإنترنت وحاول تاني');
+        toast(ct('msgLoadFail'));
       }
     }, 50);
   }
