@@ -85,16 +85,19 @@ test('shell: no inline script — every <script> has src, app.js is a module', (
   assert.ok(tags.length >= 4, `expected >= 4 script tags, got ${tags.length}`);
   for (const tag of tags) assert.ok(tag.includes('src='), `inline script tag: ${tag}`);
   assert.ok(INDEX.includes('<script type="module" src="app.js"></script>'), 'app.js must load as type="module"');
-  assert.ok(INDEX.includes('<script src="diagnostics.js"></script>'), 'diagnostics.js must load');
+  // 1.1.11 / PR #4: diagnostics left the shell entirely — the script
+  // tag, the footer link and the panel are all gone (the dead file
+  // storefront/diagnostics.js is untouched, and its own vm tests
+  // below still pin its module behaviour).
+  assert.ok(!INDEX.includes('diagnostics.js'), 'diagnostics.js must not load anymore');
   assert.ok(INDEX.includes('<script src="souqna-adapter.js" defer></script>'), 'adapter must load deferred');
   // Round 3: the bundle gateway loads as a classic script BEFORE
   // app.js (like the old shell) so window.BundleGateway exists
   // when the template loader runs.
   assert.ok(INDEX.includes('<script src="bundle-gateway.js"></script>'), 'bundle-gateway.js must load');
   assert.ok(INDEX.indexOf('bundle-gateway.js') < INDEX.indexOf('src="app.js"'), 'gateway must load before app.js');
-  // Script order: diagnostics before app.js (boot events are logged),
-  // adapter after app.js (it waits on the window.SouqnaApp bridge).
-  assert.ok(INDEX.indexOf('diagnostics.js') < INDEX.indexOf('src="app.js"'));
+  // Script order: adapter after app.js (it waits on the
+  // window.SouqnaApp bridge).
   assert.ok(INDEX.indexOf('src="app.js"') < INDEX.indexOf('souqna-adapter.js'));
 });
 
@@ -118,9 +121,10 @@ test('shell: no ratings or reviews (Q3) — not in the shell, not in the adapter
     assert.ok(!/data-value="rating"/.test(src), `${name} still has a rating sort option`);
   }
   assert.ok(!/rating|تقييم|مراجعة|★/.test(INDEX), 'index.html still shows ratings/reviews text');
-  // The adapter's live sort list is built from SORT_OPTIONS: it must
-  // contain no rating entry (the word may appear in a comment only).
-  assert.ok(!/id:\s*['"]rating['"]/.test(ADAPTER), 'adapter SORT_OPTIONS has a rating entry');
+  // The adapter's live sort list is built from sortOptions() (live
+  // store copy): it must contain no rating entry (the word may
+  // appear in a comment only).
+  assert.ok(!/id:\s*['"]rating['"]/.test(ADAPTER), 'adapter sort options have a rating entry');
   assert.ok(!APP.includes('REVIEW_POOL'), 'app.js still carries the demo review pool');
   assert.ok(!APP.includes('renderReviews'), 'app.js still carries renderReviews');
 });
@@ -184,10 +188,12 @@ test('shell: every contracted id exists in index.html', () => {
     // Checkout form (fGov is the themed dropdown's hidden input).
     'checkoutForm', 'fName', 'fPhone', 'fPhone2', 'fGov', 'fCity',
     'fAddress', 'fNotes',
-    // Cart + checkout summaries, success screen, toast, diagnostics.
+    // Cart + checkout summaries, success screen, toast.
     'cartPanel', 'cartSummary', 'checkoutSummary',
     'successOrderNo', 'successText', 'toast',
-    'diagnosticsLink', 'diagnosticsPanel', 'diagnosticsOverlay',
+    // 1.1.11: hero band + feedback banner.
+    'heroBand', 'feedbackBanner', 'fbBannerMsg', 'fbBannerErr',
+    'fbBannerSend', 'fbBannerClose',
     // Misc contracted hooks.
     'sortSelect', 'gridTitle', 'dealsSection', 'noResults',
     'resetFiltersBtn', 'allDealsBtn', 'footerBrand',
@@ -570,12 +576,17 @@ test('preview writes: journey / session / template writes are gated on !isPrevie
     assert.ok(head.includes('if (isPreviewMode) return;'), `${fn} must return early in preview mode`);
   }
   // The checkout-attempt doc is gated too (beginCheckoutAttempt),
-  // and the exit-feedback popup never appears in preview.
+  // and the exit-feedback popup is gone: the feedback banner hides
+  // in preview instead (store-copy.js wireFeedbackBanner).
   const attemptAt = APP.indexOf('function beginCheckoutAttempt');
   const attemptBody = APP.slice(attemptAt, APP.indexOf('\n/* Old-shell bindings only', attemptAt));
   assert.ok(attemptBody.includes('if (!isPreviewMode)'), 'beginCheckoutAttempt must skip the attempt doc in preview');
-  const exitAt = APP.indexOf('function maybeShowExitFeedback');
-  assert.ok(APP.slice(exitAt, exitAt + 300).includes('if (isPreviewMode) return;'), 'exit feedback must not show in preview');
+  assert.ok(!APP.includes('maybeShowExitFeedback'), 'the exit-feedback popup must be gone');
+  const copySrc = fs.readFileSync(path.join(root, 'storefront', 'store-copy.js'), 'utf8');
+  const wireAt = copySrc.indexOf('export function wireFeedbackBanner');
+  assert.ok(wireAt > 0, 'wireFeedbackBanner missing from store-copy.js');
+  const wireBody = copySrc.slice(wireAt, wireAt + 800);
+  assert.ok(wireBody.includes('if (env.isPreviewMode)'), 'the banner must hide in preview mode');
   // Draft sync keeps its guard (already pinned by the templates
   // suite) and submitOrder keeps its own.
   assert.ok(APP.includes('async function submitOrder'), 'submitOrder missing');
@@ -910,14 +921,15 @@ test('dead CSS: reviews / stars styles are gone; the zoom backdrop is live', () 
   assert.ok(STYLES.includes('.card.zoom-clone{'), '.card.zoom-clone must stay for the FLIP clone');
 });
 
-test('diagnostics: the panel has real close / download / clear buttons', () => {
-  assert.ok(INDEX.includes('data-diagnostics-close'), 'diagnostics close button missing');
-  assert.ok(INDEX.includes('data-diagnostics-download'), 'diagnostics download button missing');
-  assert.ok(INDEX.includes('data-diagnostics-clear'), 'diagnostics clear button missing');
-  assert.ok(INDEX.includes('data-diagnostics-body'), 'diagnostics body slot missing');
-  assert.ok(DIAG_SRC.includes('[data-diagnostics-close]'), 'diagnostics.js must wire the close button');
-  assert.ok(DIAG_SRC.includes('[data-diagnostics-download]'), 'diagnostics.js must wire the download button');
-  assert.ok(DIAG_SRC.includes('[data-diagnostics-clear]'), 'diagnostics.js must wire the clear button');
+test('diagnostics: the panel is gone from the shell (PR #4)', () => {
+  assert.ok(!INDEX.includes('diagnosticsLink'), 'diagnostics footer link must be gone');
+  assert.ok(!INDEX.includes('diagnosticsPanel'), 'diagnostics panel must be gone');
+  assert.ok(!INDEX.includes('diagnosticsOverlay'), 'diagnostics overlay must be gone');
+  assert.ok(!INDEX.includes('data-diagnostics-close'), 'diagnostics close button must be gone');
+  assert.ok(!INDEX.includes('data-diagnostics-download'), 'diagnostics download button must be gone');
+  assert.ok(!INDEX.includes('data-diagnostics-clear'), 'diagnostics clear button must be gone');
+  assert.ok(!INDEX.includes('data-diagnostics-body'), 'diagnostics body slot must be gone');
+  assert.ok(!INDEX.includes('التشخيص'), 'no diagnostics word may remain in index.html');
 });
 
 /* ---------- 17. template mode (round 3): gateway loads, templates render ---------- */
@@ -1059,5 +1071,5 @@ test('sort dropdown: no native-select fallback branch is left in buildSortDropdo
   const body = ADAPTER.slice(at, ADAPTER.indexOf('\n  function applySort', at));
   assert.ok(!body.includes('SELECT'), 'buildSortDropdown must not reference a native SELECT');
   assert.ok(!body.includes('<option'), 'buildSortDropdown must not build <option> elements');
-  assert.ok(body.includes('buildThemedDropdown(host, SORT_OPTIONS'), 'buildSortDropdown must build the themed dropdown');
+  assert.ok(body.includes('buildThemedDropdown(host, sortOptions()'), 'buildSortDropdown must build the themed dropdown from the live copy');
 });

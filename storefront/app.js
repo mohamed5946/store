@@ -63,6 +63,10 @@ import {
   setDoc, updateDoc, serverTimestamp, arrayUnion, runTransaction,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import {
+  loadCopy, loadTemplateCopy, applyCopy, applyTemplateCopy,
+  copyText, renderHeroBand, wireFeedbackBanner,
+} from './store-copy.js';
 
 const app = initializeApp(window.STORE_FIREBASE_CONFIG);
 const db = getFirestore(app);
@@ -677,52 +681,9 @@ function journeyNoteCheckoutStart() {
 }
 window.addEventListener('pagehide', () => { flushJourney().catch(() => {}); });
 
-/* ---------- incomplete orders: targeted exit feedback ---------- */
-/* Desktop mouse-leave only, once per session, only when the visitor
- * showed real intent (item in cart, viewed a product, or started
- * checkout). Never blocks leaving; a failed write fails silently.
- * Phones get the footer link instead (no working mobile trigger). */
-let exitFeedbackShown = false;
-try { exitFeedbackShown = sessionStorage.getItem('sp-exit-shown') === '1'; } catch (_) {}
-function maybeShowExitFeedback() {
-  // Journey 5: no exit-feedback popup (and no feedback write) in
-  // preview — the visit must leave no trace.
-  if (isPreviewMode) return;
-  if (exitFeedbackShown) return;
-  try {
-    if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches === false) return;
-  } catch (_) {}
-  const intent = Object.keys(cart).length > 0 || journey.viewed || journey.checkoutStarted;
-  if (!intent) return;
-  exitFeedbackShown = true;
-  try { sessionStorage.setItem('sp-exit-shown', '1'); } catch (_) {}
-  const overlay = document.createElement('div');
-  overlay.className = 'exit-popup';
-  overlay.innerHTML = `<div class="exit-popup-card" role="dialog" aria-label="ليه ماشي؟"><h3>قبل ما تمشي… ليه؟</h3><p>قولّنا إيه اللي معجبكش أو إيه اللي ناقص — ردك بيساعدنا نحسّن المتجر.</p><textarea id="exitFbMsg" rows="3" placeholder="اكتب ملاحظتك هنا"></textarea><p class="form-err" id="exitFbErr" hidden></p><div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-primary" id="exitFbSend" style="flex:1">إرسال</button><button class="btn btn-ghost" id="exitFbClose">إغلاق</button></div></div>`;
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  overlay.querySelector('#exitFbClose').addEventListener('click', close);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-  overlay.querySelector('#exitFbSend').addEventListener('click', async () => {
-    const msg = (overlay.querySelector('#exitFbMsg').value || '').trim();
-    if (msg.length < 10) {
-      const err = overlay.querySelector('#exitFbErr');
-      err.hidden = false;
-      err.textContent = 'اكتب رسالتك (10 حروف على الأقل)';
-      return;
-    }
-    try {
-      await setDoc(doc(collection(db, 'feedback')), {
-        name: '', email: '', phone: '', message: msg,
-        source: 'exit-feedback', createdAt: serverTimestamp(),
-      });
-    } catch (_) { /* fails silently, never interrupts leaving */ }
-    close();
-  });
-}
-if (typeof document !== 'undefined' && document.documentElement) {
-  document.documentElement.addEventListener('mouseleave', () => { maybeShowExitFeedback(); });
-}
+/* Exit feedback moved to the banner at the bottom of the home view
+ * (#feedbackBanner, wired in boot through wireFeedbackBanner): no
+ * mouse-leave popup anymore, on any device. */
 
 /* ---------- state ---------- */
 let categories = [];
@@ -975,7 +936,7 @@ function salePriceHtml(p) {
 function saveLineHtml(p, qty) {
   if (!isOnSale(p)) return '';
   const saving = (Number(p.basePrice) - Number(p.price)) * (qty || 1);
-  return `<div class="save-line">وفّر ${money(saving)}</div>`;
+  return `<div class="save-line">${copyText('saveLabel', { amount: money(saving) })}</div>`;
 }
 
 /* Cloudinary auto-optimization: every Cloudinary image is served with
@@ -1390,6 +1351,7 @@ async function bootSouqnaShell() {
         return 'preview-closed';
       }
       if (mode === 'souqna') {
+        activeTemplateId = 'souqna';
         showPreviewStamp(preview.templateId, preview.version);
         return 'souqna-preview';
       }
@@ -1399,6 +1361,7 @@ async function bootSouqnaShell() {
     const pointer = ptrSnap.exists() ? (ptrSnap.data() || {}) : {};
     const mode = resolveShellMode({ previewSlug: null, previewDoc: null, activeTemplate: pointer });
     if (mode === 'souqna') {
+      activeTemplateId = 'souqna';
       sessionTemplateId = 'souqna';
       sessionTemplateVersion = '1.0.0';
       await writeSessionDoc({ templateLoadedAt: serverTimestamp() });
@@ -2252,6 +2215,13 @@ function applyLogoMark() {
 }
 function applyHero() {
   const hp = homepage || {};
+  // Souqna hero band: the shell's own band (#heroBand) reads the
+  // same homepage fields. It stays hidden while they are all empty,
+  // and it never renders under a template or a bundle hero.
+  if (SOUQNA_SHELL && !bundleHeroActive && !templateModeActive) {
+    renderHeroBand(hp);
+    return;
+  }
   // Bundle hero wins (spec M42): when a bundle is active the
   // homepage hero fields are IGNORED — the shell does not read them
   // for bundle renders. Classic still renders them.
@@ -2437,13 +2407,13 @@ function renderFeatured() {
    * first-product behaviour. */
   const featured = products.filter((x) => x.featured === true);
   if (featured.length > 0) {
-    spot.innerHTML = featured.map((p) => featuredCard(p, 'منتج مميز')).join('');
+    spot.innerHTML = featured.map((p) => featuredCard(p, copyText('featuredBadge'))).join('');
     return;
   }
   let p = products.find((x) => x.id === hp.featuredProductId);
   if (!p) p = products[0];
   if (!p) { spot.innerHTML = ''; return; }
-  spot.innerHTML = featuredCard(p, 'منتج الشهر');
+  spot.innerHTML = featuredCard(p, copyText('featuredMonthBadge'));
 }
 /* Promo product carousel: per-product image index, kept across re-renders
  * so an arrow tap is never reset by a data refresh. */
@@ -2482,10 +2452,10 @@ function renderPromos() {
   if (banners.length === 0) { const o = $('#offers'); if (o) o.style.display = 'none'; return; }
   wrap.innerHTML = banners.map((b) => {
     const action = (b.linkType === 'product' && b.linkId)
-      ? `<button class="btn btn-primary" data-open="${b.linkId}">اطلب الآن</button>`
+      ? `<button class="btn btn-primary" data-open="${b.linkId}">${copyText('promoCta')}</button>`
       : (b.linkType === 'category' && b.linkId)
-        ? `<button class="btn btn-primary" data-cat-link="${b.linkId}">اطلب الآن</button>`
-        : `<a href="#featured" class="btn btn-primary">اطلب الآن</a>`;
+        ? `<button class="btn btn-primary" data-cat-link="${b.linkId}">${copyText('promoCta')}</button>`
+        : `<a href="#featured" class="btn btn-primary">${copyText('promoCta')}</a>`;
     // Product-linked offer: show the product's real images INSTEAD of the
     // decorative gradient orb — carousel when >1 image, orb fallback when 0.
     // Banners that do not resolve to a product keep the old rendering.
@@ -2590,8 +2560,8 @@ function renderCart() {
     const av = lineAvailabilityMap[p.id];
     const oosLine = !av || av.state === 'ok' ? ''
       : av.state === 'out'
-        ? '<div class="oos-line">المنتج خلص من المخزون</div>'
-        : `<div class="oos-line">المتاح من المنتج ده ${av.availableQty} بس — قلل الكمية</div>`;
+        ? `<div class="oos-line">${copyText('stockOutLine')}</div>`
+        : `<div class="oos-line">${copyText('stockOutAvailable', { qty: av.availableQty })}</div>`;
     return `
     <div class="cart-line${oosLine ? ' oos' : ''}">
       <div class="cart-thumb">${thumb}</div>
@@ -2610,7 +2580,7 @@ function renderCart() {
         <div><button style="font-size:12px;color:var(--text-soft)" data-remove="${p.id}">إزالة</button></div>
       </div>
     </div>`;
-  }).join('') : '<p class="cart-empty">السلة فارغة حالياً</p>';
+  }).join('') : `<p class="cart-empty">${copyText('msgCartEmpty')}</p>`;
   /* Breakdown under the total (fee line from the first render):
    * subtotal is the products total; savings, fee and amount due are
    * their own lines. With no sale items there is no "وفّرت" line;
@@ -2661,7 +2631,7 @@ function addToCart(id, qty) {
   scheduleDraftSync();
   journeyNoteAdd(id);
   refreshCartAvailability();
-  toast('تمت الإضافة للسلة');
+  toast(copyText('msgAdded'));
   const btn = document.querySelector(`[data-add="${id}"]`);
   if (btn) { btn.classList.remove('added'); void btn.offsetWidth; btn.classList.add('added'); }
 }
@@ -2777,7 +2747,7 @@ function openProduct(id) {
     ${main ? `<div class="modal-media skeleton"><img id="modalMain" src="${esc(main)}" alt="${esc(p.name)}" /></div>` : ''}
     ${imgs.length > 1 ? `<div class="modal-thumbs">${imgs.map((u, i) => `<button class="mthumb ${i === 0 ? 'on' : ''}" data-thumb="${esc(u)}">${`<img src="${esc(u)}" alt="" loading="lazy" />`}</button>`).join('')}</div>` : ''}
     <h2>${esc(p.name)}</h2>
-    <span class="avail-badge ${inStock ? 'in' : 'out'}">${inStock ? 'متوفر' : 'غير متوفر'}</span>
+    <span class="avail-badge ${inStock ? 'in' : 'out'}">${inStock ? copyText('inStockLabel') : copyText('outOfStockShort')}</span>
     ${salePriceHtml(p)}
     ${saveLineHtml(p, 1)}
     ${p.description ? `<p>${esc(p.description)}</p>` : ''}
@@ -2802,14 +2772,14 @@ function openProduct(id) {
 function showInfoForm(err = '') {
   openModal(`
     <button class="icon-btn modal-close" id="modalClose" aria-label="إغلاق">✕</button>
-    <h2>بيانات التوصيل</h2>
+    <h2>${copyText('checkoutTitle')}</h2>
     <p style="color:var(--text-soft)">الدفع عند الاستلام — مفيش دفع أونلاين</p>
     ${err ? `<p class="form-err">${esc(err)}</p>` : ''}
     <label class="field"><span>الاسم</span><input id="fName" type="text" autocomplete="name" /></label>
     <label class="field"><span>رقم الموبايل</span><input id="fPhone" type="tel" dir="ltr" style="text-align:right" autocomplete="tel" /></label>
     <label class="field"><span>رقم موبايل احتياطي (اختياري)</span><input id="fPhone2" type="tel" dir="ltr" style="text-align:right" autocomplete="tel" /></label>
     <label class="field"><span>المحافظة</span><select id="fGov" dir="rtl"></select></label>
-    <p class="form-err" id="govNotSetUp" hidden>التوصيل غير متاح حالياً — لم يتم إعداد مناطق التوصيل بعد</p>
+    <p class="form-err" id="govNotSetUp" hidden>${copyText('noDeliverySetup')}</p>
     <label class="field"><span>العنوان بالتفصيل (شارع / عمارة / شقة)</span><textarea id="fAddr" rows="2" autocomplete="street-address"></textarea></label>
     <button class="btn btn-primary btn-block" id="toReview">مراجعة الطلب</button>`);
   /* Pre-fill: the local checkout draft first (typed-but-unsubmitted
@@ -2856,17 +2826,17 @@ function showInfoForm(err = '') {
     const phone2 = $('#fPhone2').value.trim();
     const govId = $('#fGov').value;
     const detailed = $('#fAddr').value.trim();
-    if (!name) return showInfoForm('اكتب الاسم');
-    if (!isValidEgyptianMobile(phone)) return showInfoForm('اكتب رقم موبايل صحيح (01xxxxxxxxx)');
-    if (phone2 && !isValidEgyptianMobile(phone2)) return showInfoForm('رقم الموبايل الاحتياطي مش صحيح');
-    if (!govId) return showInfoForm('اختار المحافظة');
-    if (!detailed) return showInfoForm('اكتب العنوان بالتفصيل');
+    if (!name) return showInfoForm(copyText('msgNameRequired'));
+    if (!isValidEgyptianMobile(phone)) return showInfoForm(copyText('msgPhoneInvalid'));
+    if (phone2 && !isValidEgyptianMobile(phone2)) return showInfoForm(copyText('msgPhone2Invalid'));
+    if (!govId) return showInfoForm(copyText('msgGovRequired'));
+    if (!detailed) return showInfoForm(copyText('msgAddressRequired'));
     /* Submit-time re-check against the live governorate list: a
      * customer who loaded the page before the change and submits
      * with a governorate that is now off is rejected here. */
     const gov = await loadGovernorates(true);
-    if (gov.notSetUp) return showInfoForm('التوصيل غير متاح حالياً — لم يتم إعداد مناطق التوصيل بعد');
-    if (!gov.entries.some((g) => g.id === govId)) return showInfoForm('التوصيل غير متاح للمحافظة دي حالياً');
+    if (gov.notSetUp) return showInfoForm(copyText('noDeliverySetup'));
+    if (!gov.entries.some((g) => g.id === govId)) return showInfoForm(copyText('noDeliveryGov'));
     const addr = governorateName(govId) + ' — ' + detailed;
     // Info step COMPLETED here — only now is the contact written to
     // the analytics attempt doc. (The checkout draft itself already
@@ -2901,13 +2871,13 @@ function showReview(customer, notice = '') {
     ${lines.map((l) => {
       const av = lineAvailabilityMap[l.p.id];
       const oosLine = !av || av.state === 'ok' ? ''
-        : av.state === 'out' ? '<div class="oos-line">المنتج خلص من المخزون</div>'
-        : `<div class="oos-line">المتاح من المنتج ده ${av.availableQty} بس — قلل الكمية</div>`;
+        : av.state === 'out' ? `<div class="oos-line">${copyText('stockOutLine')}</div>`
+        : `<div class="oos-line">${copyText('stockOutAvailable', { qty: av.availableQty })}</div>`;
       return `<div class="cart-line${oosLine ? ' oos' : ''}"><div class="cart-thumb">${(() => { const c = coverUrl(l.p); return c ? `<img src="${esc(c)}" alt="" loading="lazy" />` : esc(initialOf(l.p.name)); })()}</div><div><h4>${esc(l.p.name)}</h4>${oosLine}<span>× ${l.qty}</span>${saveLineHtml(l.p, l.qty)}</div><strong>${money(l.p.price * l.qty)}</strong></div>`;
     }).join('')}
     <div class="cart-foot review-breakdown">
       <div class="row"><span>إجمالي المنتجات</span><strong>${money(pr.subtotal)}</strong></div>
-      ${pr.saleSavings > 0 ? `<div class="row save-row"><span>وفّرت من العرض</span><strong>${money(pr.saleSavings)}</strong></div>` : ''}
+      ${pr.saleSavings > 0 ? `<div class="row save-row"><span>${copyText('summarySaved')}</span><strong>${money(pr.saleSavings)}</strong></div>` : ''}
       <div class="row fee-row"><span>الشحن</span><strong>${feeLineText(pr.deliveryFee, 'review')}</strong></div>
       <div class="row due-row"><span>المبلغ المستحق عند الاستلام</span><strong>${money(pr.amountDue)}</strong></div>
       ${pr.savingTotal > 0 ? `<p class="save-headline">هتوفر ${money(pr.savingTotal)} وهتدفع ${money(pr.amountDue)} بدلًا من ${money(pr.insteadOf)}</p>` : ''}
@@ -2916,7 +2886,7 @@ function showReview(customer, notice = '') {
     ${isPreviewMode
       ? `<div class="preview-end-stamp" role="status">معاينة — لن يتم إنشاء طلب هنا. المراجعة تنتهي عند هذه الخطوة.</div>`
       : `<button class="btn btn-primary btn-block" id="confirmOrder">تأكيد الطلب</button>`}
-    ${(!isPreviewMode && whatsappOrderEnabled) ? `<button class="btn btn-ghost btn-block" id="waOrder" style="margin-top:10px">اطلب عبر واتساب</button>` : ''}`);
+    ${(!isPreviewMode && whatsappOrderEnabled) ? `<button class="btn btn-ghost btn-block" id="waOrder" style="margin-top:10px">${copyText('orderWhatsapp')}</button>` : ''}`);
   const confirmBtn = $('#confirmOrder');
   if (confirmBtn) confirmBtn.addEventListener('click', () => {
     /* Preview dry run: the confirm button is replaced in preview
@@ -3011,13 +2981,13 @@ function newAuditId() {
 async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrices, seenBasePrices, seenDeliveryFee, seenTotal }) {
   /* Shape validation (client-side, before the transaction). */
   const shapeError = (() => {
-    if (!customer || typeof customer !== 'object') return 'بيانات العميل ناقصة';
-    if (!customer.name || String(customer.name).trim().length === 0) return 'اكتب الاسم';
-    if (!isValidEgyptianMobile(customer.phone || '')) return 'اكتب رقم موبايل صحيح';
-    if (customer.phone2 && !isValidEgyptianMobile(customer.phone2)) return 'رقم الموبايل الاحتياطي مش صحيح';
-    if (!customer.governorate || String(customer.governorate).trim().length === 0) return 'اختار المحافظة';
-    if (!customer.detailedAddress || String(customer.detailedAddress).trim().length === 0) return 'اكتب العنوان بالتفصيل';
-    if (customer.city !== undefined && customer.city !== null && String(customer.city).trim().length === 0) return 'اكتب المدينة';
+    if (!customer || typeof customer !== 'object') return copyText('msgCustomerMissing');
+    if (!customer.name || String(customer.name).trim().length === 0) return copyText('msgNameRequired');
+    if (!isValidEgyptianMobile(customer.phone || '')) return copyText('msgPhoneInvalid');
+    if (customer.phone2 && !isValidEgyptianMobile(customer.phone2)) return copyText('msgPhone2Invalid');
+    if (!customer.governorate || String(customer.governorate).trim().length === 0) return copyText('msgGovRequired');
+    if (!customer.detailedAddress || String(customer.detailedAddress).trim().length === 0) return copyText('msgAddressRequired');
+    if (customer.city !== undefined && customer.city !== null && String(customer.city).trim().length === 0) return copyText('msgCityRequired');
     if (!customer.address || String(customer.address).trim().length === 0) return 'اكتب العنوان';
     if (!Array.isArray(items) || items.length === 0) return 'السلة فارغة';
     const distinct = new Set(items.map((l) => String(l.productId || ''))).size;
@@ -3030,12 +3000,12 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
     return null;
   })();
   if (shapeError === 'ORDER_TOO_LARGE') {
-    throw new OrderError('ORDER_TOO_LARGE', 'الطلب فيه منتجات أكتر من الحد المسموح', { maxProducts: 7 });
+    throw new OrderError('ORDER_TOO_LARGE', copyText('msgTooLarge'), { maxProducts: 7 });
   }
   if (shapeError) throw new OrderError('INVALID_INPUT', shapeError);
   const merged = dedupeItems(items);
   if (merged.length > 7) {
-    throw new OrderError('ORDER_TOO_LARGE', 'الطلب فيه منتجات أكتر من الحد المسموح', { maxProducts: 7 });
+    throw new OrderError('ORDER_TOO_LARGE', copyText('msgTooLarge'), { maxProducts: 7 });
   }
   const auditId = newAuditId();
   let result;
@@ -3075,7 +3045,7 @@ async function placeOrderTx({ clientOrderId: orderId, items, customer, seenPrice
       const inv = invSnap.exists() ? invSnap.data() : { stock: 0, reserved: 0 };
       const available = (inv.stock || 0) - (inv.reserved || 0);
       if (line.qty > available) {
-        throw new OrderError('INSUFFICIENT_STOCK', 'الكمية المطلوبة أكبر من المتاح', {
+        throw new OrderError('INSUFFICIENT_STOCK', copyText('msgStockShort'), {
           productId: line.productId, availableQty: Math.max(available, 0),
         });
       }
@@ -3486,17 +3456,17 @@ async function submitOrder(customer) {
       renderProducts();
       renderCart();
       showReview(customer, code === 'FEE_CHANGED'
-        ? 'اتغيرت رسوم التوصيل — دي الرسوم الجديدة، راجع الإجمالي وأكد تاني'
+        ? copyText('msgFeeChanged')
         : code === 'PRICE_CHANGED'
-          ? 'اتغير سعر منتج من اللي شفتهم — دي الأسعار الجديدة، راجع الإجمالي وأكد تاني'
-          : 'اتغير الإجمالي — راجع الإجمالي الجديد وأكد تاني');
+          ? copyText('msgPriceChanged')
+          : copyText('msgTotalChanged'));
       return;
     }
     if (code === 'INSUFFICIENT_STOCK') {
       const name = (details.productId && (products.find((x) => x.id === details.productId) || {}).name) || 'المنتج';
       const avail = details.availableQty ?? 0;
       const msg = avail === 0
-        ? 'المنتج ده خلص من المخزون'
+        ? copyText('msgStockOut')
         : `المتاح دلوقتي من "${esc(name)}" ${avail} بس — عدّل الكمية في السلة وحاول تاني.`;
       openModal(`
         <button class="icon-btn modal-close" id="modalClose" aria-label="إغلاق">✕</button>
@@ -3519,7 +3489,7 @@ async function submitOrder(customer) {
         }
         if (short) {
           const msg = short.avail === 0
-            ? 'المنتج ده خلص من المخزون'
+            ? copyText('msgStockOut')
             : `المتاح دلوقتي من "${esc(short.name)}" ${short.avail} بس — عدّل الكمية في السلة وحاول تاني.`;
           openModal(`
             <button class="icon-btn modal-close" id="modalClose" aria-label="إغلاق">✕</button>
@@ -3534,7 +3504,7 @@ async function submitOrder(customer) {
     openModal(`
       <button class="icon-btn modal-close" id="modalClose" aria-label="إغلاق">✕</button>
       <h2>حصلت مشكلة</h2>
-      <p style="color:var(--text-soft)">${esc(e && e.message ? e.message : 'تعذر إرسال الطلب، حاول تاني')}</p>
+      <p style="color:var(--text-soft)">${esc(e && e.message ? e.message : copyText('msgOrderFail'))}</p>
       <button class="btn btn-primary btn-block" id="retryOrder">حاول تاني</button>`);
     $('#retryOrder').addEventListener('click', () => showReview(customer));
   }
@@ -3654,7 +3624,7 @@ document.addEventListener('click', (e) => {
  * this when entering its checkout view; the old shell calls it from
  * #checkoutBtn and then opens the info modal. */
 function beginCheckoutAttempt() {
-  if (cartLines().length === 0) { toast('السلة فارغة حالياً'); return false; }
+  if (cartLines().length === 0) { toast(copyText('msgCartEmpty')); return false; }
   /* [OOS] Early block: an unorderable line stops checkout BEFORE the
    * customer fills in any details — the cart already shows the red
    * line; this is the guard for a stale availability map. */
@@ -3859,7 +3829,7 @@ async function submitFeedbackForm(e) {
     if (form && form.reset) form.reset();
     feedbackSource = 'direct';
   } catch (_) {
-    showResult('حصلت مشكلة — حاول تاني');
+    showResult(copyText('msgGenericError'));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3921,6 +3891,22 @@ applyTheme();
 renderCart();
 renderGridSkeleton();
 /* Named (not an IIFE) so the boot-error retry button can re-run it. */
+/* Template texts: one doc per template (storeSettings/templateCopy_<id>).
+ * Read only after the template pointer resolved, and skipped entirely
+ * in Souqna mode — Souqna texts live in copy.*, not templateCopy. */
+async function loadAndApplyTemplateCopy() {
+  if (activeTemplateId === 'souqna') return;
+  const stored = await loadTemplateCopy({ db, doc, getDoc }, activeTemplateId);
+  const result = applyTemplateCopy(stored, activeTemplateId);
+  if (result.unapplied.length) {
+    souqnaDiag('warn', 'template_copy_unapplied', { templateId: activeTemplateId, fields: result.unapplied });
+    // diagnostics.js is no longer loaded (PR #4), so the diag call
+    // above is a no-op live: keep one consolidated console line so an
+    // unapplied field stays observable in the browser console.
+    console.warn('[templateCopy] ' + activeTemplateId + ': unapplied fields: ' + result.unapplied.join(', '));
+  }
+}
+
 async function boot() {
   const loadSettings = (async () => {
     try {
@@ -3984,11 +3970,29 @@ async function boot() {
   loadGA4();
   const loadGov = loadGovernorates().catch(() => {});
   const loadQ = loadQuota().catch(() => {});
-  await Promise.all([loadSettings, loadHomepage, loadDesign, loadTemplate, loadCatalog, loadGov, loadQ]);
+  /* Store texts ride the same parallel boot read; a failure leaves
+   * the defaults in place and never blocks the store. */
+  const loadCopyP = loadCopy({ db, doc, getDoc });
+  await Promise.all([loadSettings, loadHomepage, loadDesign, loadTemplate, loadCatalog, loadGov, loadQ, loadCopyP]);
   const shellResult = await loadTemplate;
   // Preview-closed renders nothing but the closed screen: never
   // fetch the catalog into the DOM or render the store behind it.
   if (shellResult === 'preview-closed') return;
+  /* Store texts apply before any mode branching: boot returns early
+   * in classic/bundle mode after the template render and never
+   * reaches the shared tail, and the copy toasts work in classic
+   * too. (Preview-closed returns above — nothing renders there.) */
+  const storeCopy = await loadCopyP;
+  const copyMode = (shellResult === 'souqna' || shellResult === 'souqna-preview') ? 'souqna' : shellResult;
+  /* Brand comes from the settings loadSettings already finished
+   * (window.__brandName when settings.brandName is set) — never
+   * from the DOM — so an empty copy.aboutTitle renders «عن {brand}». */
+  applyCopy(storeCopy, { mode: copyMode, brandName: window.__brandName });
+  /* The adapter builds its sort dropdown once at init, possibly
+   * before this copy arrived: let it rebuild from the live copy. */
+  if (window.SouqnaApp && typeof window.SouqnaApp.refreshCopyTexts === 'function') {
+    window.SouqnaApp.refreshCopyTexts();
+  }
   applyBrand();
   applyLogoMark();
   if (shellResult === 'classic' || shellResult === 'bundle') {
@@ -4002,6 +4006,7 @@ async function boot() {
     } else {
       renderClassicData();
     }
+    await loadAndApplyTemplateCopy();
     observeReveals();
     refreshCartAvailability();
     return;
@@ -4010,6 +4015,8 @@ async function boot() {
     /* The adapter renders categories/products/cart from the bridge;
      * the old fixed-DOM renderers have no targets in this shell
      * (renderAll delegates to the adapter's onCatalog hook). */
+    applyHero();
+    wireFeedbackBanner({ db, fns: { doc, collection, setDoc, serverTimestamp }, toast, isPreviewMode });
     renderAll();
   } else if (activeBundleManifest) {
     // Bundle path: the bundle hero wins (applyHero skips the
@@ -4022,6 +4029,7 @@ async function boot() {
     applyHero();
     renderAll();
     checkRenderBlank();
+    await loadAndApplyTemplateCopy();
   }
   observeReveals();
   refreshCartAvailability();
@@ -4042,10 +4050,16 @@ async function boot() {
  * placeOrderTx, drafts through saveDraftLocal/syncDraftToServer.
  * `sortMode: 'featured'` maps to the app.js 'none' (catalog order);
  * the adapter applies featured-first-then-newest itself. */
+/* Store texts for the classic script (souqna-adapter.js): the live
+ * copy read at call time, so a stored text applies without a reload
+ * of the renderers that already ran. */
+window.__storeCopyText = copyText;
+
 window.SouqnaApp = {
   ready: false,
   isSouqna: SOUQNA_SHELL,
   isTemplateMode: () => templateModeActive,
+  copyText: (field, vars) => copyText(field, vars),
   getProducts: () => products,
   getCategories: () => categories,
   getProduct: (id) => products.find((x) => x.id === id) || null,

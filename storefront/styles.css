@@ -104,6 +104,41 @@
         .card.pop-in-below, .card.pop-in-above{ animation:none !important; }
       }
 
+      /* ===== Hero band (Souqna home) — hidden until hero text exists ===== */
+      .hero-band{
+        display:flex; gap:18px; align-items:center;
+        background:var(--navy); color:#fff;
+        border-radius:var(--radius); padding:26px 22px; margin-top:30px;
+        box-shadow:var(--shadow);
+      }
+      .hero-band-text{ flex:1; min-width:0; }
+      .hero-band-heading{ margin:0 0 8px; font-size:1.6rem; font-weight:900; line-height:1.35; }
+      .hero-band-accent{ color:var(--accent); }
+      /* The title/accent separator lives here, not as a text node
+       * between the spans: it renders only while the title shows,
+       * so a title-only heading has no trailing space and an
+       * accent-only heading has no leading space. */
+      .hero-band-heading .hero-band-title:not(.hidden) + .hero-band-accent::before{ content:' '; }
+      .hero-band-subtitle{ margin:0 0 16px; color:#d5d9d9; }
+      .hero-band-ctas{ display:flex; gap:10px; flex-wrap:wrap; }
+      .hero-band-img{ width:220px; max-height:180px; object-fit:cover; border-radius:var(--radius); flex-shrink:0; }
+      @media (max-width:640px){ .hero-band{ flex-direction:column; align-items:stretch; } .hero-band-img{ width:100%; max-height:220px; } }
+
+      /* ===== Feedback banner (bottom of home, in page flow) ===== */
+      .feedback-banner .feedback-card{
+        background:var(--surface); border:1px solid var(--line);
+        border-radius:var(--radius); box-shadow:var(--shadow);
+        padding:22px; margin-top:30px;
+      }
+      .feedback-banner h2{ margin:0 0 6px; font-size:1.3rem; font-weight:800; }
+      .feedback-banner .banner-text{ margin:0 0 12px; color:var(--ink2); }
+      .feedback-banner textarea{
+        width:100%; border:1px solid var(--line); border-radius:8px;
+        padding:10px 12px; background:var(--surface); font:inherit; resize:vertical;
+      }
+      .feedback-banner .form-err{ color:var(--danger); font-size:.9rem; margin:8px 0 0; }
+      .feedback-actions{ display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
+
       /* ===== Sections & grid ===== */
       section.block{ margin-top:30px; }
       .section-head{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
@@ -205,6 +240,7 @@
       .cod-pill svg{ width:20px; height:20px; fill:var(--green); flex-shrink:0; }
       .qty-ctrl{ display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:999px; overflow:hidden; background:var(--surface); }
       .qty-ctrl button{ width:38px; height:38px; border:0; background:var(--surface2); font-size:1.15rem; font-weight:800; min-height:38px; }
+      .qty-ctrl button:disabled{ opacity:.55; cursor:not-allowed; }
       .qty-ctrl span{ min-width:36px; text-align:center; font-weight:800; }
       .back-link{ display:inline-flex; align-items:center; gap:6px; margin-bottom:14px; font-weight:700; background:none; border:0; color:var(--link); font-size:.98rem; padding:6px 2px; }
 
@@ -224,6 +260,8 @@
       .link-btn:hover{ text-decoration:underline; }
       .summary-row{ display:flex; justify-content:space-between; gap:10px; padding:6px 0; font-size:.98rem; }
       .summary-row.total{ border-top:1px solid var(--line); margin-top:8px; padding-top:12px; font-size:1.15rem; font-weight:800; }
+      .summary-row.total span:last-child{ white-space:nowrap; }
+      .cart-line .line-total{ font-weight:800; color:var(--price); white-space:nowrap; }
       .summary-row .free{ color:var(--green); font-weight:800; }
       .ship-progress{ background:var(--surface2); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:.9rem; margin-bottom:12px; }
       .ship-progress .bar{ height:8px; background:var(--line); border-radius:99px; margin-top:8px; overflow:hidden; }

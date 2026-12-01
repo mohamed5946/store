@@ -78,6 +78,18 @@
       <div id="view-home">
         <div class="wrap">
 
+          <section class="hero-band hidden" id="heroBand">
+            <div class="hero-band-text">
+              <h2 class="hero-band-heading hidden"><span class="hero-band-title hidden"></span><span class="hero-band-accent hidden"></span></h2>
+              <p class="hero-band-subtitle hidden"></p>
+              <div class="hero-band-ctas">
+                <button class="btn btn-orange hidden" type="button" data-hero-cta="1"></button>
+                <button class="btn btn-ghost hidden" type="button" data-hero-cta="2"></button>
+              </div>
+            </div>
+            <img class="hero-band-img hidden" alt="" />
+          </section>
+
           <section class="block" id="dealsSection">
             <div class="section-head">
               <h2>عروض <span class="accent">اليوم</span></h2>
@@ -110,6 +122,19 @@
             </div>
           </section>
         </div>
+
+        <section class="feedback-banner" id="feedbackBanner">
+          <div class="wrap feedback-card">
+            <h2>قبل ما تمشي… ليه؟</h2>
+            <p class="banner-text">قولّنا إيه اللي معجبكش أو إيه اللي ناقص — ردك بيساعدنا نحسّن المتجر.</p>
+            <textarea id="fbBannerMsg" rows="3" placeholder="اكتب ملاحظتك هنا"></textarea>
+            <p class="form-err hidden" id="fbBannerErr"></p>
+            <div class="feedback-actions">
+              <button class="btn btn-primary" type="button" id="fbBannerSend">إرسال</button>
+              <button class="btn btn-ghost" type="button" id="fbBannerClose">إغلاق</button>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- ===== Product detail view ===== -->
