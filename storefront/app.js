@@ -3801,8 +3801,8 @@ function saveCustomer(customer) {
     }));
   } catch (_) { /* storage unavailable — pre-fill just won't happen */ }
 }
-/* Fill the complaint form from the saved customer; the phone falls
- * back to the store number when there is no saved customer. Only
+/* Fill the complaint form from the saved customer; the phone is left
+ * empty when there is no saved customer. Only
  * empty fields are filled, so typed text is never clobbered. */
 function prefillFeedbackForm() {
   const nameEl = $('#fbName');
@@ -3811,7 +3811,7 @@ function prefillFeedbackForm() {
   const saved = loadSavedCustomer();
   if (nameEl.value.trim() === '' && saved && saved.name) nameEl.value = saved.name;
   if (phoneEl.value.trim() === '') {
-    phoneEl.value = (saved && saved.phone) || STORE_PHONE;
+    phoneEl.value = (saved && saved.phone) || '';
   }
 }
 

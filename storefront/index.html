@@ -254,7 +254,6 @@
         </div>
         <div class="bottom">
           <span>© 2026 <span id="footerBrand">سوقنا</span> — جميع الحقوق محفوظة</span>
-          <a id="diagnosticsLink" href="#">التشخيص</a>
           <span>الدفع عند الاستلام في كل الطلبات</span>
         </div>
       </div>
@@ -262,20 +261,7 @@
 
     <div id="toast" role="status" aria-live="polite"></div>
 
-    <div id="diagnosticsPanel" hidden>
-      <div class="diag-head">
-        <strong>التشخيص</strong>
-        <span class="diag-actions">
-          <button type="button" data-diagnostics-download>تنزيل</button>
-          <button type="button" data-diagnostics-clear>مسح</button>
-          <button type="button" data-diagnostics-close>إغلاق</button>
-        </span>
-      </div>
-      <pre data-diagnostics-body></pre>
-    </div>
-    <div id="diagnosticsOverlay" hidden></div>
     <script src="firebase-config.js"></script>
-    <script src="diagnostics.js"></script>
     <script src="bundle-gateway.js"></script>
     <script type="module" src="app.js"></script>
     <script src="souqna-adapter.js" defer></script>
