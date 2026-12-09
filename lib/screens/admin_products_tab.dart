@@ -16,6 +16,18 @@ class _ProductsTabState extends State<_ProductsTab> {
   /// animation second, actual delete last.
   String? _deletingId;
 
+  // v1.1.7: name search + category chips (client-side filter over
+  // the products stream — no new query, no SKU field exists).
+  String _query = '';
+  String? _categoryFilter;
+  final _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -23,124 +35,249 @@ class _ProductsTabState extends State<_ProductsTab> {
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) return _loading();
         if (snap.hasError) return _streamError(snap.error!);
-        final docs = snap.data?.docs ?? [];
-        return Scaffold(
-          floatingActionButton: FloatingActionButton(
-            onPressed: () => _editProduct(context, null),
-            child: const Icon(Icons.add),
-          ),
-          body: docs.isEmpty
-              ? const Center(child: Text('مفيش منتجات — ضيف أول منتج'))
-              : StaggeredScope(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, StoreTokens.navPillClearance),
-                    itemCount: docs.length,
-                    itemBuilder: (context, i) {
-                      final p = ProductData.fromDoc(docs[i]);
-                      final featured = (docs[i].data()['featured'] ?? false) == true;
-                      // Pricing: a live discount shows the saving and
-                      // the staleness signal "خصم نشط منذ X يوم" (B5).
-                      final onSale = Backend.isOnSale(
-                          basePrice: p.basePrice, price: p.price);
-                      final pct = onSale
-                          ? Backend.salePercent(
-                              basePrice: p.basePrice!,
-                              price: p.price.round())
-                          : null;
-                      final ageDays = onSale
-                          ? Backend.discountAgeDays(p.discountSetAt)
-                          : null;
-                      if (_deletingId == p.id) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Center(
-                            child: BinEatingDeleteButton(
-                              label: p.name,
-                              autoplay: true,
-                              onConfirmed: () async {
-                                try {
-                                  await Backend.instance.deleteProduct(p.id);
-                                } catch (e) {
-                                  if (context.mounted) {
-                                    _snack(context, e.toString(), error: true);
-                                  }
-                                } finally {
-                                  if (mounted) {
-                                    setState(() => _deletingId = null);
-                                  }
+        final allDocs = snap.data?.docs ?? [];
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: Backend.instance.categoriesStream(),
+          builder: (context, catsSnap) {
+            final cats = (catsSnap.data?.docs ?? [])
+                .map((d) => <String, String>{
+                      'id': d.id,
+                      'name': (d.data()['name'] ?? '') as String,
+                    })
+                .toList();
+            final q = _query.trim().toLowerCase();
+            final docs = allDocs.where((d) {
+              final p = ProductData.fromDoc(d);
+              if (_categoryFilter != null &&
+                  p.categoryId != _categoryFilter) {
+                return false;
+              }
+              if (q.isNotEmpty && !p.name.toLowerCase().contains(q)) {
+                return false;
+              }
+              return true;
+            }).toList();
+            return Scaffold(
+              floatingActionButton: FloatingActionButton(
+                onPressed: () => _editProduct(context, null),
+                child: const Icon(Icons.add),
+              ),
+              body: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onChanged: (v) => setState(() => _query = v),
+                      decoration: InputDecoration(
+                        labelText: 'ابحث باسم المنتج',
+                        prefixIcon: const Icon(Icons.search_outlined),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                icon: const Icon(Icons.clear),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  setState(() => _query = '');
+                                },
+                              ),
+                      ),
+                    ),
+                  ),
+                  // Category chips: الكل + every category.
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: _FilterChip(
+                            label: 'الكل',
+                            selected: _categoryFilter == null,
+                            onTap: () =>
+                                setState(() => _categoryFilter = null),
+                          ),
+                        ),
+                        for (final c in cats)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _FilterChip(
+                              label: c['name'] ?? '',
+                              selected: _categoryFilter == c['id'],
+                              onTap: () => setState(
+                                  () => _categoryFilter = c['id']),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Categories management moved in from the nav (v1.1.7).
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: _FlowRow(
+                      leading: Icon(Icons.category_outlined,
+                          color: StoreGlass.of(context).accent),
+                      title: const Text('إدارة الأقسام'),
+                      subtitle: const Text('ضيف أو عدّل أو امسح قسم'),
+                      trailing: const Icon(Icons.chevron_left_rounded),
+                      onTap: () => _pushTabPage(
+                          context, 'الأقسام', const _CategoriesTab()),
+                    ),
+                  ),
+                  Expanded(
+                    child: docs.isEmpty
+                        ? Center(
+                            child: Text(allDocs.isEmpty
+                                ? 'مفيش منتجات — ضيف أول منتج'
+                                : 'مفيش منتجات مطابقة للبحث'),
+                          )
+                        : StaggeredScope(
+                            child: ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(
+                                  16, 16, 16, StoreTokens.navPillClearance),
+                              itemCount: docs.length,
+                              itemBuilder: (context, i) {
+                                final p = ProductData.fromDoc(docs[i]);
+                                final featured =
+                                    (docs[i].data()['featured'] ?? false) ==
+                                        true;
+                                // Pricing: a live discount shows the saving and
+                                // the staleness signal "خصم نشط منذ X يوم" (B5).
+                                final onSale = Backend.isOnSale(
+                                    basePrice: p.basePrice, price: p.price);
+                                final pct = onSale
+                                    ? Backend.salePercent(
+                                        basePrice: p.basePrice!,
+                                        price: p.price.round())
+                                    : null;
+                                final ageDays = onSale
+                                    ? Backend.discountAgeDays(p.discountSetAt)
+                                    : null;
+                                if (_deletingId == p.id) {
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Center(
+                                      child: BinEatingDeleteButton(
+                                        label: p.name,
+                                        autoplay: true,
+                                        onConfirmed: () async {
+                                          try {
+                                            await Backend.instance
+                                                .deleteProduct(p.id);
+                                          } catch (e) {
+                                            if (context.mounted) {
+                                              _snack(context, e.toString(),
+                                                  error: true);
+                                            }
+                                          } finally {
+                                            if (mounted) {
+                                              setState(
+                                                  () => _deletingId = null);
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                  );
                                 }
+                                return StaggeredItem(
+                                  index: i,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: _ProductCard(
+                                      product: p,
+                                      featured: featured,
+                                      onSale: onSale,
+                                      salePercent: pct,
+                                      discountAgeDays: ageDays,
+                                      onView: () =>
+                                          _viewProduct(context, p),
+                                      onEdit: () =>
+                                          _editProduct(context, p),
+                                      onToggleFeatured: () async {
+                                        try {
+                                          await Backend.instance
+                                              .setProductFeatured(
+                                                  p.id, !featured);
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            _snack(context, e.toString(),
+                                                error: true);
+                                          }
+                                        }
+                                      },
+                                      onDelete: () async {
+                                        if (await _confirm(context,
+                                            'امسح المنتج "${p.name}"؟')) {
+                                          if (mounted) {
+                                            setState(
+                                                () => _deletingId = p.id);
+                                          }
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                );
                               },
                             ),
                           ),
-                        );
-                      }
-                      return StaggeredItem(
-                        index: i,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _FlowRow(
-                            leading: _ProductThumb(product: p),
-                            title: Text(p.name),
-                            subtitle: Text(
-                                '${p.price.toStringAsFixed(0)} ج.م${featured ? ' — مميز' : ''}'
-                                '${onSale ? ' — وفّر ${(p.basePrice! - p.price).toStringAsFixed(0)} ج.م' : ''}'
-                                '${onSale && pct != null ? ' (خصم $pct٪)' : ''}'
-                                '${onSale ? (ageDays != null ? ' — خصم نشط منذ $ageDays يوم' : ' — خصم نشط') : ''}'),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                // Featured toggle (contract §9): the
-                                // storefront lists featured products
-                                // first. Audited write, one tap.
-                                Pressable(
-                                  onTap: () async {
-                                    try {
-                                      await Backend.instance
-                                          .setProductFeatured(p.id, !featured);
-                                    } catch (e) {
-                                      if (context.mounted) {
-                                        _snack(context, e.toString(),
-                                            error: true);
-                                      }
-                                    }
-                                  },
-                                  child: Icon(
-                                    featured ? Icons.star : Icons.star_border,
-                                    color: featured
-                                        ? StoreGlass.of(context).accent
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 16),
-                                Pressable(
-                                  onTap: () => _editProduct(context, p),
-                                  child: const Icon(Icons.edit_outlined),
-                                ),
-                                const SizedBox(width: 16),
-                                Pressable(
-                                  onTap: () async {
-                                    if (await _confirm(context,
-                                        'امسح المنتج "${p.name}"؟')) {
-                                      if (mounted) {
-                                        setState(() => _deletingId = p.id);
-                                      }
-                                    }
-                                  },
-                                  child: Icon(Icons.delete_outline,
-                                      color: StoreGlass.of(context).danger),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
                   ),
-                ),
+                ],
+              ),
+            );
+          },
         );
       },
     );
   }
+
+  /// Read-only product view (v1.1.7 "عرض"): the live storefront
+  /// card + the stored fields. No writes — تعديل opens the edit
+  /// dialog.
+  Future<void> _viewProduct(BuildContext context, ProductData p) async {
+    final created = p.createdAt;
+    await showGlassDialog<void>(
+      context: context,
+      builder: (c) => FlowDialog(
+        title: Text(p.name),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            StorefrontProductCardPreview(
+              name: p.name,
+              priceText: p.price.toStringAsFixed(0),
+              basePriceText: p.basePrice?.toString(),
+              imageUrl: p.images.isEmpty ? null : p.images.first.url,
+            ),
+            const SizedBox(height: 12),
+            Text('السعر: ${p.price.toStringAsFixed(0)} ج.م'),
+            if (p.basePrice != null)
+              Text('السعر قبل الخصم: ${p.basePrice} ج.م'),
+            if (p.description.isNotEmpty) Text('الوصف: ${p.description}'),
+            Text(
+              'تاريخ الإضافة: ${created == null ? 'بدون تاريخ' : '${created.day}/${created.month}/${created.year}'}',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('إغلاق'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(c);
+              _editProduct(context, p);
+            },
+            child: const Text('تعديل'),
+          ),
+        ],
+      ),
+    );
+  }
+
 
   Future<void> _editProduct(BuildContext context, ProductData? existing) async {
     final name = TextEditingController(text: existing?.name ?? '');
@@ -162,11 +299,11 @@ class _ProductsTabState extends State<_ProductsTab> {
     // Decision D4: set only after the admin confirms a below-cost
     // price a second time, on a separate tap.
     var belowCostConfirmed = false;
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, setState) {
-          return AlertDialog(
+          return FlowDialog(
             title: Text(existing == null ? 'منتج جديد' : 'تعديل منتج'),
             content: SingleChildScrollView(
               child: Column(
@@ -417,25 +554,23 @@ class _ProductsTabState extends State<_ProductsTab> {
                                 return;
                               }
                               final confirmed =
-                                  await showDialog<bool>(
+                                  await showFlowDialog<bool>(
                                 context: c,
-                                builder: (d) => AlertDialog(
-                                  title: const Text(
-                                      'الخصم ده أقل من سعر التكلفة'),
-                                  content: Text(
-                                      'سعر البيع ($priceInt ج.م) أقل من سعر التكلفة ($cost ج.م). لو ده خصم تصفية مقصود، أكّده بخطوة تانية.'),
-                                  actions: [
-                                    TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(d, false),
-                                        child: const Text('رجوع')),
-                                    FilledButton(
-                                        onPressed: () =>
-                                            Navigator.pop(d, true),
-                                        child: const Text(
-                                            'تأكيد السعر أقل من التكلفة')),
-                                  ],
-                                ),
+                                title: const Text(
+                                    'الخصم ده أقل من سعر التكلفة'),
+                                content: Text(
+                                    'سعر البيع ($priceInt ج.م) أقل من سعر التكلفة ($cost ج.م). لو ده خصم تصفية مقصود، أكّده بخطوة تانية.'),
+                                actions: [
+                                  TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(c, false),
+                                      child: const Text('رجوع')),
+                                  FilledButton(
+                                      onPressed: () =>
+                                          Navigator.pop(c, true),
+                                      child: const Text(
+                                          'تأكيد السعر أقل من التكلفة')),
+                                ],
                               );
                               if (confirmed != true) {
                                 setState(() => busy = false);
@@ -506,6 +641,120 @@ class _ProductThumb extends StatelessWidget {
         product.name.isEmpty ? '؟' : product.name.characters.first,
         style: TextStyle(
             color: tokens.accentText, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+}
+
+
+/// EasyOrders-like product card (v1.1.7): image, name, creation
+/// date, price + discount info, عرض / تعديل / featured / delete.
+/// Dates use Western digits (dd/MM/yyyy).
+class _ProductCard extends StatelessWidget {
+  const _ProductCard({
+    required this.product,
+    required this.featured,
+    required this.onSale,
+    required this.salePercent,
+    required this.discountAgeDays,
+    required this.onView,
+    required this.onEdit,
+    required this.onToggleFeatured,
+    required this.onDelete,
+  });
+
+  final ProductData product;
+  final bool featured;
+  final bool onSale;
+  final int? salePercent;
+  final int? discountAgeDays;
+  final VoidCallback onView;
+  final VoidCallback onEdit;
+  final VoidCallback onToggleFeatured;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = StoreGlass.of(context);
+    final created = product.createdAt;
+    final dateText = created == null
+        ? 'بدون تاريخ'
+        : '${created.day}/${created.month}/${created.year}';
+    return FlowCard(
+      padding: const EdgeInsets.all(12),
+      child: Row(
+        children: [
+          _ProductThumb(product: product),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  product.name,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$dateText — ${product.price.toStringAsFixed(0)} ج.م'
+                  '${featured ? ' — مميز' : ''}',
+                  style: TextStyle(
+                      color: tokens.textSecondary, fontSize: 13),
+                ),
+                if (onSale)
+                  Text(
+                    'وفّر ${(product.basePrice! - product.price).toStringAsFixed(0)} ج.م'
+                    '${salePercent != null ? ' (خصم $salePercent٪)' : ''}'
+                    '${discountAgeDays != null ? ' — خصم نشط منذ $discountAgeDays يوم' : ' — خصم نشط'}',
+                    style: TextStyle(
+                        color: tokens.accent, fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Pressable(
+                    onTap: onView,
+                    child: const Icon(Icons.visibility_outlined, size: 20),
+                  ),
+                  const SizedBox(width: 14),
+                  Pressable(
+                    onTap: onEdit,
+                    child: const Icon(Icons.edit_outlined, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Pressable(
+                    onTap: onToggleFeatured,
+                    child: Icon(
+                      featured ? Icons.star : Icons.star_border,
+                      size: 20,
+                      color: featured ? tokens.accent : null,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Pressable(
+                    onTap: onDelete,
+                    child: Icon(Icons.delete_outline,
+                        size: 20, color: tokens.danger),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

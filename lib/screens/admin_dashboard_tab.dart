@@ -2,8 +2,46 @@ part of 'admin_shell.dart';
 
 // ---------------- Dashboard / analytics ----------------
 
-class _DashboardTab extends StatelessWidget {
+/// Date-range filter for the stats tab (v1.1.7). The chips filter
+/// the KPI cards client-side; the chart shows the last 7 days for
+/// اليوم / 7 أيام and the last 30 for 30 يوم / الكل.
+enum _StatsRange { today, week, month, all }
+
+extension _StatsRangeInfo on _StatsRange {
+  String get label => switch (this) {
+        _StatsRange.today => 'اليوم',
+        _StatsRange.week => '7 أيام',
+        _StatsRange.month => '30 يوم',
+        _StatsRange.all => 'الكل',
+      };
+
+  DateTime? since(DateTime now) {
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    return switch (this) {
+      _StatsRange.today => startOfToday,
+      _StatsRange.week => startOfToday.subtract(const Duration(days: 6)),
+      _StatsRange.month => startOfToday.subtract(const Duration(days: 29)),
+      _StatsRange.all => null,
+    };
+  }
+
+  int get chartDays => switch (this) {
+        _StatsRange.today => 7,
+        _StatsRange.week => 7,
+        _StatsRange.month => 30,
+        _StatsRange.all => 30,
+      };
+}
+
+class _DashboardTab extends StatefulWidget {
   const _DashboardTab();
+
+  @override
+  State<_DashboardTab> createState() => _DashboardTabState();
+}
+
+class _DashboardTabState extends State<_DashboardTab> {
+  _StatsRange _range = _StatsRange.week;
 
   @override
   Widget build(BuildContext context) {
@@ -11,53 +49,87 @@ class _DashboardTab extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, StoreTokens.navPillClearance),
         children: [
-          const StaggeredItem(index: 0, child: _DashboardKpis()),
+          StaggeredItem(index: 0, child: _RangeChips(
+            range: _range,
+            onChanged: (r) => setState(() => _range = r),
+          )),
+          const SizedBox(height: 12),
+          StaggeredItem(index: 1, child: _DashboardKpis(range: _range)),
           const SizedBox(height: 16),
           const StaggeredItem(
-            index: 1,
+            index: 2,
             child: FlowSectionHeader(title: 'منتجات قربت تخلص'),
           ),
-          const StaggeredItem(index: 2, child: _LowStockSection()),
+          const StaggeredItem(index: 3, child: _LowStockSection()),
           const SizedBox(height: 16),
           const StaggeredItem(
-            index: 3,
+            index: 4,
             child: FlowSectionHeader(title: 'وصل كل زائر لحد فين'),
           ),
-          const StaggeredItem(index: 4, child: _FunnelSection()),
+          const StaggeredItem(index: 5, child: _FunnelSection()),
           const SizedBox(height: 16),
           const StaggeredItem(
-            index: 5,
+            index: 6,
             child: FlowSectionHeader(title: 'طلبات ناقصة وزيارات'),
           ),
-          const StaggeredItem(index: 6, child: _DraftsFunnelCard()),
+          const StaggeredItem(index: 7, child: _DraftsFunnelCard()),
           const SizedBox(height: 16),
           const StaggeredItem(
-            index: 7,
+            index: 8,
             child: FlowSectionHeader(title: 'الطلبات الأخيرة'),
           ),
-          const StaggeredItem(index: 8, child: _RecentOrders()),
+          const StaggeredItem(index: 9, child: _RecentOrders()),
           const SizedBox(height: 16),
           const StaggeredItem(
-            index: 9,
+            index: 10,
             child: Text(
               'اللي بدأ طلب ومكملوش (ومعانا بياناته من خطوة مكتملة)',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
           ),
           const SizedBox(height: 8),
-          const StaggeredItem(index: 10, child: _AbandonedList()),
+          const StaggeredItem(index: 11, child: _AbandonedList()),
         ],
       ),
     );
   }
 }
 
-/// KPI grid + status breakdown, computed from EXISTING Firestore data
-/// only (sessions, orders, products, categories, attempts) via the
-/// pure [computeDashboardStats] helper. Each stream owns its loading
+/// Date-range chips: اليوم / 7 أيام / 30 يوم / الكل. Selected chip
+/// gets the gold gradient; the rest stay translucent glass.
+class _RangeChips extends StatelessWidget {
+  const _RangeChips({required this.range, required this.onChanged});
+  final _StatsRange range;
+  final ValueChanged<_StatsRange> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (final r in _StatsRange.values)
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: _FilterChip(
+                label: r.label,
+                selected: r == range,
+                onTap: () => onChanged(r),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// KPI grid + status breakdown + sales chart + top products,
+/// computed from EXISTING Firestore data only (sessions, orders,
+/// products, categories, attempts) via the pure
+/// [computeDashboardStats] helper. Each stream owns its loading
 /// state; the grid appears once its inputs arrive.
 class _DashboardKpis extends StatelessWidget {
-  const _DashboardKpis();
+  const _DashboardKpis({required this.range});
+  final _StatsRange range;
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +167,7 @@ class _DashboardKpis extends StatelessWidget {
                             ConnectionState.waiting) {
                           return _loading();
                         }
+                        final now = DateTime.now();
                         final sessions =
                             (sessionsSnap.data?.docs ?? []).map((d) {
                           final data = d.data();
@@ -108,8 +181,16 @@ class _DashboardKpis extends StatelessWidget {
                           };
                         }).toList();
                         final orders = (ordersSnap.data?.docs ?? [])
-                            .map((d) => d.data())
-                            .toList();
+                            .map((d) {
+                          final data = d.data();
+                          final createdAt = data['createdAt'];
+                          return <String, dynamic>{
+                            ...data,
+                            'createdAt': createdAt is Timestamp
+                                ? createdAt.toDate()
+                                : null,
+                          };
+                        }).toList();
                         final stats = computeDashboardStats(
                           sessions: sessions,
                           orders: orders,
@@ -119,20 +200,42 @@ class _DashboardKpis extends StatelessWidget {
                           attempts: (attemptsSnap.data?.docs ?? [])
                               .map((d) => d.data())
                               .toList(),
-                          now: DateTime.now(),
+                          now: now,
+                          since: range.since(now),
                         );
+                        final chartDays = stats.dailyRevenue.length >
+                                range.chartDays
+                            ? stats.dailyRevenue.sublist(
+                                stats.dailyRevenue.length - range.chartDays)
+                            : stats.dailyRevenue;
                         return Column(
                           children: [
                             Row(
                               children: [
                                 Expanded(
-                                    child: _StatCard(
-                                        'الطلبات', stats.ordersCount)),
-                                const SizedBox(width: 12),
-                                Expanded(
                                     child: _StatCard('الإيرادات',
                                         stats.revenue,
                                         suffix: ' ج.م')),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                    child: _StatCard('الطلبات',
+                                        stats.ordersCount)),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: _StatCard(
+                                        'متوسط قيمة الطلب',
+                                        stats.averageOrderValue,
+                                        suffix: ' ج.م')),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                    child: _StatCard(
+                                        'نسبة التحويل',
+                                        stats.conversionRate * 100,
+                                        suffix: '٪')),
                               ],
                             ),
                             const SizedBox(height: 12),
@@ -172,6 +275,47 @@ class _DashboardKpis extends StatelessWidget {
                                         stats.categoriesCount)),
                               ],
                             ),
+                            // Profit shows only when cost coverage
+                            // verifies (≥ 50% of orders cost-covered)
+                            // — a wrong profit is worse than none.
+                            if (stats.profit != null) ...[
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                      child: _StatCard('الربح',
+                                          stats.profit!,
+                                          suffix: ' ج.م')),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            FlowSectionHeader(
+                                title:
+                                    'مبيعات آخر ${range.chartDays} يوم'),
+                            const SizedBox(height: 8),
+                            FlowCard(
+                              child: SalesBarChart(days: chartDays),
+                            ),
+                            const SizedBox(height: 16),
+                            const FlowSectionHeader(
+                                title: 'أكتر المنتجات مبيعًا'),
+                            const SizedBox(height: 8),
+                            if (stats.topProducts.isEmpty)
+                              const Text('مفيش مبيعات في الفترة دي')
+                            else
+                              for (final p in stats.topProducts)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.only(bottom: 8),
+                                  child: _FlowRow(
+                                    title: Text(p.name),
+                                    subtitle:
+                                        Text('الكمية: ${p.quantity}'),
+                                    trailing: Text(
+                                        '${p.revenue.toStringAsFixed(0)} ج.م'),
+                                  ),
+                                ),
                             const SizedBox(height: 16),
                             const FlowSectionHeader(
                                 title: 'حالات الطلبات'),
@@ -200,6 +344,7 @@ class _DashboardKpis extends StatelessWidget {
     );
   }
 }
+
 
 /// Low-stock flags (contract §8/§9): products where
 /// stock - reserved <= minStock (minStock default 5). Inventory is a
@@ -476,3 +621,4 @@ class _AbandonedList extends StatelessWidget {
     );
   }
 }
+

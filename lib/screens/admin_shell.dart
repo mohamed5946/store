@@ -18,6 +18,7 @@ import '../core/dashboard_stats.dart';
 import '../core/diagnostics.dart';
 import '../core/homepage.dart';
 import '../core/identifier.dart';
+import '../core/notifications_feed.dart';
 import '../core/sample_data.dart';
 import '../core/store_update.dart';
 import '../core/store_update_flow.dart';
@@ -29,12 +30,14 @@ import '../screens/storefront_preview.dart';
 import '../screens/updates_screen.dart';
 import '../theme/flow_theme.dart';
 import '../theme/store_design.dart';
+import '../widgets/sales_bar_chart.dart';
 
 part 'admin_shell_widgets.dart';
 part 'admin_dashboard_tab.dart';
 part 'admin_products_tab.dart';
 part 'admin_categories_tab.dart';
 part 'admin_orders_tab.dart';
+part 'admin_notifications_tab.dart';
 part 'incomplete_orders_screen.dart';
 part 'admin_team_tab.dart';
 part 'admin_settings_tab.dart';
@@ -53,19 +56,33 @@ class AdminShell extends StatefulWidget {
 class _AdminShellState extends State<AdminShell> {
   int _tab = 0;
 
-  // Incomplete orders (2026-11-27): count of new drafts for the nav
-  // label. One-shot count query on mount + whenever the tab is
-  // tapped — not a live listener. The FlowNavPill has no badge
-  // support, so the count rides in the label string.
+  // Incomplete orders (2026-11-27): count of new drafts for the
+  // Orders pill badge. One-shot count query on mount + whenever a
+  // tab is tapped — not a live listener.
   int? _newDraftsCount;
+
+  // Notifications badge (v1.1.7): unread in-app events, counted
+  // one-shot from existing data — same refresh rhythm as drafts.
+  int? _unreadNotifCount;
 
   Future<void> _refreshNewDraftsCount() async {
     try {
       final count = await Backend.instance.newDraftsCount();
       if (mounted) setState(() => _newDraftsCount = count);
     } catch (_) {
-      // Count failure never blocks the shell — the label just
-      // shows without a number.
+      // Count failure never blocks the shell — the badge just
+      // stays hidden.
+    }
+  }
+
+  Future<void> _refreshNotifCount() async {
+    try {
+      final prefs = await NotificationPrefs.load();
+      final count = await fetchUnreadNotificationCount(prefs);
+      if (mounted) setState(() => _unreadNotifCount = count);
+    } catch (_) {
+      // Count failure never blocks the shell — the badge just
+      // stays hidden.
     }
   }
 
@@ -90,6 +107,18 @@ class _AdminShellState extends State<AdminShell> {
       (_) => unawaited(Backend.instance.runLazySweep()),
     );
     unawaited(_refreshNewDraftsCount());
+    unawaited(_refreshNotifCount());
+  }
+
+  /// Opens an order's detail dialog from a notification.
+  Future<void> _openOrderDetail(String orderId) async {
+    try {
+      final doc = await Backend.instance.fetchOrder(orderId);
+      if (!mounted || !doc.exists) return;
+      if (mounted) await _showOrderDetail(context, doc);
+    } catch (e) {
+      if (mounted) _snack(context, e.toString(), error: true);
+    }
   }
 
   @override
@@ -100,15 +129,25 @@ class _AdminShellState extends State<AdminShell> {
 
   @override
   Widget build(BuildContext context) {
+    // v1.1.7: exactly 5 destinations (EasyOrders structure), one
+    // responsibility each. The retired destinations live on as
+    // pushed pages: categories under Products, complaints under
+    // Orders, drafts under Orders, team + templates under Settings.
     final pages = <Widget>[
       const _DashboardTab(),
+      _OrdersTab(
+          onOpenIncompleteOrders: () => _pushTabPage(
+              context, 'طلبات ناقصة', const _IncompleteOrdersTab())),
       const _ProductsTab(),
-      const _CategoriesTab(),
-      _OrdersTab(onOpenIncompleteOrders: () => setState(() => _tab = 7)),
-      const _TemplatesTab(),
-      const _FeedbackTab(),
-      const _TeamTab(),
-      const _IncompleteOrdersTab(),
+      _NotificationsTab(
+        onOpenOrder: _openOrderDetail,
+        onOpenComplaints: () =>
+            _pushTabPage(context, 'الشكاوى', const _FeedbackTab()),
+        onOpenDrafts: () => _pushTabPage(
+            context, 'طلبات ناقصة', const _IncompleteOrdersTab()),
+        onOpenProducts: () => setState(() => _tab = 2),
+        onMarkedRead: () => unawaited(_refreshNotifCount()),
+      ),
       _SettingsTab(
         onSignedOut: widget.onSignedOut,
         themeController: widget.themeController,
@@ -133,31 +172,45 @@ class _AdminShellState extends State<AdminShell> {
         onDestinationSelected: (i) {
           setState(() => _tab = i);
           unawaited(_refreshNewDraftsCount());
+          unawaited(_refreshNotifCount());
         },
         icons: const [
           Icons.analytics_outlined,
-          Icons.inventory_2_outlined,
-          Icons.category_outlined,
           Icons.receipt_long_outlined,
-          Icons.style_outlined,
-          Icons.feedback_outlined,
-          Icons.group_outlined,
-          Icons.phone_in_talk_outlined,
+          Icons.inventory_2_outlined,
+          Icons.notifications_outlined,
           Icons.settings_outlined,
         ],
-        labels: [
-          'الرئيسية',
-          'المنتجات',
-          'الأقسام',
+        labels: const [
+          'الإحصائيات',
           'الطلبات',
-          'القوالب',
-          'الشكاوى',
-          'الفريق',
-          'طلبات ناقصة${_newDraftsCount != null && _newDraftsCount! > 0 ? ' ($_newDraftsCount)' : ''}',
+          'المنتجات',
+          'الإشعارات',
           'الإعدادات',
+        ],
+        badges: [
+          0,
+          _newDraftsCount ?? 0,
+          0,
+          _unreadNotifCount ?? 0,
+          0,
         ],
       ),
     );
   }
+}
+
+/// Pushes a former nav destination as a page (v1.1.7): the tab
+/// content gets a Scaffold + AppBar with a back button, so every old
+/// destination stays reachable within 2 taps from the new 5 tabs.
+Future<void> _pushTabPage(BuildContext context, String title, Widget page) {
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: page,
+      ),
+    ),
+  );
 }
 

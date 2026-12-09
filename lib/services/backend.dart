@@ -50,6 +50,7 @@ class ProductData {
     this.featured = false,
     this.basePrice,
     this.discountSetAt,
+    this.createdAt,
   });
   final String id;
   final String name;
@@ -76,6 +77,10 @@ class ProductData {
   /// admin product list shows "خصم نشط منذ X يوم" from this stamp.
   final DateTime? discountSetAt;
 
+  /// When the product was created (v1.1.7 product cards show the
+  /// creation date, like EasyOrders). Null on legacy docs.
+  final DateTime? createdAt;
+
   factory ProductData.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? {};
     final rawImages = d['images'] as List<dynamic>? ?? [];
@@ -100,6 +105,7 @@ class ProductData {
       featured: (d['featured'] ?? false) == true,
       basePrice: (d['basePrice'] as num?)?.toInt(),
       discountSetAt: (d['discountSetAt'] as Timestamp?)?.toDate(),
+      createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
     );
   }
 }
@@ -1155,6 +1161,32 @@ class Backend {
       docs: snap.docs,
       lastDoc: snap.docs.length < pageSize ? null : snap.docs.last,
     );
+  }
+
+  /// One-shot filtered orders (v1.1.7 status chips): status equality
+  /// only (single-field index) + client-side newest-first sort, so
+  /// no composite index is needed. Capped at [limit] (the store is
+  /// small; the unfiltered tab keeps paginating).
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      fetchOrdersByStatus(String status, {int limit = 100}) async {
+    _requireInit();
+    final snap = await db
+        .collection('orders')
+        .where('status', isEqualTo: status)
+        .limit(limit)
+        .get();
+    final docs = snap.docs.toList();
+    DateTime? at(QueryDocumentSnapshot<Map<String, dynamic>> d) =>
+        (d.data()['createdAt'] as Timestamp?)?.toDate();
+    docs.sort((a, b) {
+      final ta = at(a);
+      final tb = at(b);
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return tb.compareTo(ta);
+    });
+    return docs;
   }
 
   /// The unified order state machine (v1.4 Decision 23). The rules
@@ -2481,6 +2513,43 @@ class Backend {
         .count()
         .get();
     return snap.count ?? 0;
+  }
+
+  /// Recent incomplete drafts with a phone (v1.1.7 notifications):
+  /// one-shot get on createdAt (single-field range index) + the
+  /// status/phone filters client-side, newest first — no composite
+  /// index needed.
+  Future<List<Map<String, dynamic>>> fetchRecentDrafts(
+      {int limit = 50}) async {
+    _requireInit();
+    final start = Timestamp.fromDate(
+        DateTime.now().subtract(const Duration(days: 7)));
+    final snap = await db
+        .collection('checkoutDrafts')
+        .where('createdAt', isGreaterThanOrEqualTo: start)
+        .limit(200)
+        .get();
+    final rows = snap.docs.where((d) {
+      final data = d.data();
+      return (data['status'] ?? '') == 'new' &&
+          isValidEgyptianMobile((data['phone'] ?? '') as String);
+    }).map((d) {
+      final data = d.data();
+      return <String, dynamic>{
+        'id': d.id,
+        ...data,
+        'createdAt': (data['createdAt'] as Timestamp?)?.toDate(),
+      };
+    }).toList();
+    rows.sort((a, b) {
+      final ta = a['createdAt'] as DateTime?;
+      final tb = b['createdAt'] as DateTime?;
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return tb.compareTo(ta);
+    });
+    return rows.take(limit).toList();
   }
 
   /// One draft, live (detail view).

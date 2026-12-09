@@ -315,10 +315,10 @@ Future<void> _showDraftDetail(
     if (c.mounted) _snack(c, 'تم نسخ رابط واتساب — الصقه في المتصفح أو واتساب');
   }
 
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
     builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
+      builder: (c, setState) => FlowDialog(
         title: Text(
             'مسودة — ${((data['name'] ?? '') as String).trim().isEmpty ? 'لا اسم' : data['name']}'),
         content: SingleChildScrollView(
@@ -775,9 +775,9 @@ Future<void> _showJourneyDialog(BuildContext context, String sessionId) async {
     _snack(context, 'مفيش رحلة مسجلة للزائر ده لسه');
     return;
   }
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => FlowDialog(
       title: const Text('رحلة العميل في المتجر'),
       content: SingleChildScrollView(
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(

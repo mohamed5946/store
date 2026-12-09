@@ -103,9 +103,9 @@ class _CategoriesTabState extends State<_CategoriesTab> {
       BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>>? existing) async {
     final name = TextEditingController(
         text: existing == null ? '' : (existing.data()['name'] ?? '') as String);
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => FlowDialog(
         title: Text(existing == null ? 'قسم جديد' : 'تعديل قسم'),
         content: TextField(
           controller: name,

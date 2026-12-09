@@ -45,10 +45,10 @@ class _FeedbackTabState extends State<_FeedbackTab> {
     final messageCtrl = TextEditingController();
     var errorText = '';
     var busy = false;
-    final saved = await showDialog<bool>(
+    final saved = await showGlassDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
-        builder: (c, setState) => AlertDialog(
+        builder: (c, setState) => FlowDialog(
           title: const Text('شكوى جديدة'),
           content: SingleChildScrollView(
             child: Column(
@@ -200,9 +200,9 @@ Future<void> _showFeedbackDetail(
   final name = ((data['name'] ?? '') as String).trim();
   final phone = ((data['phone'] ?? '') as String).trim();
   final sourceLabel = _feedbackSourceLabel(data['source'] as String?);
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => FlowDialog(
       title: Text(name.isEmpty ? 'بدون اسم' : name),
       content: SingleChildScrollView(
         child: StaggeredScope(

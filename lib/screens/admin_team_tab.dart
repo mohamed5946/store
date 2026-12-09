@@ -104,9 +104,9 @@ class _TeamTabState extends State<_TeamTab> {
     final email = TextEditingController();
     final phone = TextEditingController();
     final password = TextEditingController();
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => FlowDialog(
         title: const Text('إضافة عضو فريق'),
         content: SingleChildScrollView(
           child: Column(

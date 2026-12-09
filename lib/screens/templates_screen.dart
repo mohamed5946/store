@@ -332,9 +332,9 @@ Future<void> _showValidationReport(
   String title,
   BundleValidationReport report,
 ) async {
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
-    builder: (c) => AlertDialog(
+    builder: (c) => FlowDialog(
       title: Text(title),
       content: SingleChildScrollView(
         child: Column(
@@ -383,10 +383,10 @@ Future<void> _showValidationReport(
 /// checked.
 Future<bool?> _showApprovalChecklist(BuildContext context) async {
   final checked = List<bool>.filled(_d1Checklist.length, false);
-  return showDialog<bool>(
+  return showGlassDialog<bool>(
     context: context,
     builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
+      builder: (c, setState) => FlowDialog(
         title: const Text('قائمة الاعتماد (D1)'),
         content: SingleChildScrollView(
           child: Column(
@@ -447,10 +447,10 @@ Future<void> _showTemplateDetail(
   // Preview link state (issued per tap — a fresh unguessable slug).
   String? previewUrl;
   var previewBusy = false;
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
     builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
+      builder: (c, setState) => FlowDialog(
         title: Text(
             '${record.displayNameAr} — ${record.displayNameEn}'),
         content: SingleChildScrollView(

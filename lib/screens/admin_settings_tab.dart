@@ -120,42 +120,18 @@ class _SettingsTabState extends State<_SettingsTab> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, StoreTokens.navPillClearance),
         children: [
-          if (widget.themeController != null) ...[
-            const StaggeredItem(
-              index: 0,
-              child: FlowSectionHeader(title: 'شكل البرنامج'),
-            ),
-            StaggeredItem(
-              index: 1,
-              child: FlowCard(
-                child: Column(
-                  children: [
-                    for (final v in FlowThemeVariant.values)
-                      ListTile(
-                        key: Key('theme-${v.prefsValue}'),
-                        title: Text(v.label),
-                        subtitle: Text(v == FlowThemeVariant.liquidGloss
-                            ? 'زجاج سائل كامل — لمعان وحركة'
-                            : 'زجاج هادي — نفس الألوان من غير حركة'),
-                        trailing: widget.themeController!.variant == v
-                            ? Icon(Icons.check_circle, color: tokens.accent)
-                            : Icon(Icons.circle_outlined,
-                                color: tokens.textMuted),
-                        onTap: () => widget.themeController!.setVariant(v),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
+        const StaggeredItem(
+          index: 0,
+          child: FlowSectionHeader(title: 'الحساب'),
+        ),
+        const SizedBox(height: 16),
           const StaggeredItem(
-            index: 2,
+            index: 1,
             child: Text('اسم المتجر', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
           const SizedBox(height: 8),
         StaggeredItem(
-          index: 3,
+          index: 2,
           child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
             stream: Backend.instance.brandStream(),
             builder: (context, snap) {
@@ -237,9 +213,26 @@ class _SettingsTabState extends State<_SettingsTab> {
           ),
         ),
         const SizedBox(height: 16),
+        if (_version.isNotEmpty)
+          Text('نسخة البرنامج: $_version',
+              style: TextStyle(color: tokens.textMuted)),
+        const SizedBox(height: 12),
         StaggeredItem(
+          index: 3,
+          child: OutlinedButton(
+            onPressed: () async {
+              if (await _confirm(context, 'متأكد إنك عايز تسجل الخروج؟')) {
+                await Backend.instance.signOut();
+                widget.onSignedOut();
+              }
+            },
+            child: const Text('تسجيل الخروج'),
+          ),
+        ),
+        const Divider(height: 32),
+        const StaggeredItem(
           index: 4,
-          child: _whatsappSection(),
+          child: FlowSectionHeader(title: 'المتجر'),
         ),
         const SizedBox(height: 16),
         StaggeredItem(
@@ -247,48 +240,117 @@ class _SettingsTabState extends State<_SettingsTab> {
           child: _deliveryFeeSection(),
         ),
         const SizedBox(height: 16),
-        StaggeredItem(
+        // Incomplete orders (2026-11-27): governorate activation,
+        // scheduled draft deletion, and the quota meter — each its
+        // own section with the same draft pattern (typing only,
+        // explicit save, merge-only).
+        const StaggeredItem(
           index: 6,
+          child: FlowSectionHeader(title: 'مناطق التوصيل (المحافظات)'),
+        ),
+        const StaggeredItem(index: 7, child: _GovernoratesSettings()),
+        const SizedBox(height: 16),
+        StaggeredItem(
+          index: 8,
+          child: _whatsappSection(),
+        ),
+        const SizedBox(height: 16),
+        const Divider(height: 32),
+        const StaggeredItem(
+          index: 9,
+          child: FlowSectionHeader(title: 'واجهة الموقع'),
+        ),
+        const SizedBox(height: 16),
+        StaggeredItem(
+          index: 10,
           child: _homepageSection(),
         ),
         const SizedBox(height: 16),
         StaggeredItem(
-          index: 7,
+          index: 11,
           child: _templatePointerSection(),
         ),
         const SizedBox(height: 16),
         StaggeredItem(
-          index: 8,
-          child: FilledButton.tonal(
-            onPressed: () async {
-              try {
-                final count = await Backend.instance.seedSamplesIfEmpty(
-                  categories: sampleCategories
-                      .map((c) => {'id': c.id, 'name': c.name})
-                      .toList(),
-                  products: sampleProducts
-                      .map((p) => {
-                            'name': p.name,
-                            'price': p.price,
-                            'description': p.description,
-                            'categoryId': p.categoryId,
-                          })
-                      .toList(),
-                );
-                if (context.mounted) {
-                  _snack(context,
-                      count == 0 ? 'الكتالوج فيه منتجات بالفعل' : 'تمت إضافة $count منتجات تجريبية');
-                }
-              } catch (e) {
-                if (context.mounted) _snack(context, e.toString(), error: true);
-              }
-            },
-            child: const Text('إضافة المنتجات التجريبية (لو الكتالوج فاضي)'),
+          index: 12,
+          child: _FlowRow(
+            leading: Icon(Icons.style_outlined,
+                color: StoreGlass.of(context).accent),
+            title: const Text('القوالب'),
+            subtitle: const Text('تفعيل قالب واجهة المتجر وإعدادات الشبكة'),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () =>
+                _pushTabPage(context, 'القوالب', const _TemplatesTab()),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
+        const Divider(height: 32),
+        const StaggeredItem(
+          index: 13,
+          child: FlowSectionHeader(title: 'الفريق'),
+        ),
+        const SizedBox(height: 16),
         StaggeredItem(
-          index: 9,
+          index: 14,
+          child: _FlowRow(
+            leading: Icon(Icons.group_outlined,
+                color: StoreGlass.of(context).accent),
+            title: const Text('الفريق'),
+            subtitle: const Text('الأعضاء اللي بيدخلوا على البرنامج'),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () =>
+                _pushTabPage(context, 'الفريق', const _TeamTab()),
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Divider(height: 32),
+        const StaggeredItem(
+          index: 15,
+          child: FlowSectionHeader(title: 'التفضيلات'),
+        ),
+        const SizedBox(height: 16),
+          if (widget.themeController != null) ...[
+            const StaggeredItem(
+              index: 16,
+              child: FlowSectionHeader(title: 'شكل البرنامج'),
+            ),
+            StaggeredItem(
+              index: 17,
+              child: FlowCard(
+                child: Column(
+                  children: [
+                    for (final v in FlowThemeVariant.values)
+                      ListTile(
+                        key: Key('theme-${v.prefsValue}'),
+                        title: Text(v.label),
+                        subtitle: Text(v == FlowThemeVariant.liquidGloss
+                            ? 'زجاج سائل كامل — لمعان وحركة'
+                            : 'زجاج هادي — نفس الألوان من غير حركة'),
+                        trailing: widget.themeController!.variant == v
+                            ? Icon(Icons.check_circle, color: tokens.accent)
+                            : Icon(Icons.circle_outlined,
+                                color: tokens.textMuted),
+                        onTap: () => widget.themeController!.setVariant(v),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+        const StaggeredItem(
+          index: 18,
+          child: _NotificationPrefsSection(),
+        ),
+        const SizedBox(height: 16),
+        const Divider(height: 32),
+        const StaggeredItem(
+          index: 19,
+          child: FlowSectionHeader(title: 'النظام'),
+        ),
+        const SizedBox(height: 16),
+        StaggeredItem(
+          index: 20,
           child: FilledButton.tonalIcon(
             icon: const Icon(Icons.download_outlined),
             label: const Text('تصدير نسخة احتياطية (JSON)'),
@@ -322,34 +384,50 @@ class _SettingsTabState extends State<_SettingsTab> {
           style: TextStyle(color: tokens.textMuted, fontSize: 13),
         ),
         const SizedBox(height: 12),
-        // v1.1.2: Updates row, exactly like the sibling rows.
-        const StaggeredItem(index: 10, child: UpdatesSettingsRow()),
-        const SizedBox(height: 16),
-        // Incomplete orders (2026-11-27): governorate activation,
-        // scheduled draft deletion, and the quota meter — each its
-        // own section with the same draft pattern (typing only,
-        // explicit save, merge-only).
-        const StaggeredItem(
-          index: 10,
-          child: FlowSectionHeader(title: 'مناطق التوصيل (المحافظات)'),
+        StaggeredItem(
+          index: 21,
+          child: FilledButton.tonal(
+            onPressed: () async {
+              try {
+                final count = await Backend.instance.seedSamplesIfEmpty(
+                  categories: sampleCategories
+                      .map((c) => {'id': c.id, 'name': c.name})
+                      .toList(),
+                  products: sampleProducts
+                      .map((p) => {
+                            'name': p.name,
+                            'price': p.price,
+                            'description': p.description,
+                            'categoryId': p.categoryId,
+                          })
+                      .toList(),
+                );
+                if (context.mounted) {
+                  _snack(context,
+                      count == 0 ? 'الكتالوج فيه منتجات بالفعل' : 'تمت إضافة $count منتجات تجريبية');
+                }
+              } catch (e) {
+                if (context.mounted) _snack(context, e.toString(), error: true);
+              }
+            },
+            child: const Text('إضافة المنتجات التجريبية (لو الكتالوج فاضي)'),
+          ),
         ),
-        const StaggeredItem(index: 12, child: _GovernoratesSettings()),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         const StaggeredItem(
-          index: 12,
+          index: 22,
           child: FlowSectionHeader(title: 'حذف الطلبات الناقصة تلقائياً'),
         ),
-        const StaggeredItem(index: 14, child: _DeletionSettings()),
+        const StaggeredItem(index: 23, child: _DeletionSettings()),
         const SizedBox(height: 16),
         const StaggeredItem(
-          index: 14,
+          index: 24,
           child: FlowSectionHeader(title: 'استهلاك الكتابة (الحصة)'),
         ),
-        const StaggeredItem(index: 16, child: _QuotaSettings()),
+        const StaggeredItem(index: 25, child: _QuotaSettings()),
         const SizedBox(height: 16),
-        const Divider(height: 32),
         StaggeredItem(
-          index: 17,
+          index: 26,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -414,23 +492,8 @@ class _SettingsTabState extends State<_SettingsTab> {
             );
           },
         ),
-        const Divider(height: 32),
-        if (_version.isNotEmpty)
-          Text('نسخة البرنامج: $_version',
-              style: TextStyle(color: tokens.textMuted)),
-        const SizedBox(height: 12),
-        StaggeredItem(
-          index: 18,
-          child: OutlinedButton(
-            onPressed: () async {
-              if (await _confirm(context, 'متأكد إنك عايز تسجل الخروج؟')) {
-                await Backend.instance.signOut();
-                widget.onSignedOut();
-              }
-            },
-            child: const Text('تسجيل الخروج'),
-          ),
-        ),
+        const StaggeredItem(index: 27, child: UpdatesSettingsRow()),
+        const SizedBox(height: 16),
       ],
       ),
     );
@@ -444,6 +507,7 @@ class _SettingsTabState extends State<_SettingsTab> {
   // the last-saved values.
 
   Widget _whatsappSection() {
+    final tokens = StoreGlass.of(context);
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: Backend.instance.brandStream(),
       builder: (context, snap) {
@@ -463,12 +527,16 @@ class _SettingsTabState extends State<_SettingsTab> {
             children: [
               const Text('الطلب عبر واتساب',
                   style: TextStyle(fontWeight: FontWeight.bold)),
-              SwitchListTile(
+              CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.trailing,
+                activeColor: tokens.accent,
+                checkColor: tokens.accentText,
                 title: const Text('تفعيل الطلب عبر واتساب'),
                 subtitle: const Text(
                     'بيظهر زر واتساب في خطوة المراجعة على الموقع'),
                 value: _whatsappEnabled,
-                onChanged: (v) => setState(() => _whatsappEnabled = v),
+                onChanged: (v) =>
+                    setState(() => _whatsappEnabled = v ?? false),
               ),
               TextField(
                 controller: _whatsappNumber,
@@ -1337,7 +1405,7 @@ class _SettingsTabState extends State<_SettingsTab> {
     var uploading = false;
     var uploadProgress = 0.0;
     var errorText = '';
-    return showDialog<Map<String, dynamic>>(
+    return showGlassDialog<Map<String, dynamic>>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, setState) {
@@ -1354,7 +1422,7 @@ class _SettingsTabState extends State<_SettingsTab> {
                         child: Text(p.name),
                       ))
                   .toList();
-          return AlertDialog(
+          return FlowDialog(
             title: Text(existing == null ? 'بانر جديد' : 'تعديل بانر'),
             content: SingleChildScrollView(
               child: Column(
@@ -1578,6 +1646,7 @@ class _GovernoratesSettingsState extends State<_GovernoratesSettings> {
         if (snap.hasError) return _streamError(snap.error!);
         final draft = _draft;
         if (draft == null) return _loading();
+        final tokens = StoreGlass.of(context);
         final activeCount = draft.values.where((v) => v).length;
         return FlowCard(
           child: Column(
@@ -1591,12 +1660,15 @@ class _GovernoratesSettingsState extends State<_GovernoratesSettings> {
               ),
               const SizedBox(height: 8),
               for (final g in Backend.governorates27)
-                SwitchListTile(
+                CheckboxListTile(
                   dense: true,
+                  controlAffinity: ListTileControlAffinity.trailing,
+                  activeColor: tokens.accent,
+                  checkColor: tokens.accentText,
                   title: Text(g['name']!),
                   value: draft[g['id']] ?? false,
                   onChanged: (v) =>
-                      setState(() => draft[g['id']!] = v),
+                      setState(() => draft[g['id']!] = v ?? false),
                 ),
               const SizedBox(height: 12),
               Row(
@@ -1888,3 +1960,62 @@ class _QuotaSettingsState extends State<_QuotaSettings> {
     );
   }
 }
+
+
+/// Notification preferences (v1.1.7): one checkbox per notification
+/// kind, under Settings → التفضيلات. Persisted via NotificationPrefs.
+class _NotificationPrefsSection extends StatefulWidget {
+  const _NotificationPrefsSection();
+
+  @override
+  State<_NotificationPrefsSection> createState() =>
+      _NotificationPrefsSectionState();
+}
+
+class _NotificationPrefsSectionState
+    extends State<_NotificationPrefsSection> {
+  NotificationPrefs? _prefs;
+
+  @override
+  void initState() {
+    super.initState();
+    NotificationPrefs.load().then((p) {
+      if (mounted) setState(() => _prefs = p);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = StoreGlass.of(context);
+    final prefs = _prefs;
+    if (prefs == null) {
+      return const FlowCard(
+          child: Center(child: CircularProgressIndicator()));
+    }
+    return FlowCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('أنواع الإشعارات',
+              style: TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          for (final kind in NotificationKind.values)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.trailing,
+              activeColor: tokens.accent,
+              checkColor: tokens.accentText,
+              title: Text(kind.label),
+              value: prefs.isShown(kind),
+              onChanged: (v) async {
+                await prefs.setShown(kind, v ?? true);
+                if (mounted) setState(() {});
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+

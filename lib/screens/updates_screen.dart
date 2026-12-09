@@ -94,9 +94,9 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     setState(() => _checking = false);
     if (failure != null || manifest == null) {
       if (!mounted) return;
-      await showDialog<void>(
+      await showGlassDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => FlowDialog(
           title: const Text('تعذر التحقق من التحديثات'),
           content: Text(failure ?? 'تعذر التحقق من التحديثات'),
           actions: [
@@ -174,10 +174,13 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                             style: TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),
-                        Switch(
+                        Checkbox(
                           key: const ValueKey('updates-auto-check-switch'),
                           value: _autoCheck,
-                          onChanged: _onAutoCheckChanged,
+                          activeColor: tokens.accent,
+                          checkColor: tokens.accentText,
+                          onChanged: (v) =>
+                              _onAutoCheckChanged(v ?? true),
                         ),
                       ],
                     ),
@@ -376,36 +379,21 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
   }
 
   Future<void> _pickAutoCheck() async {
-    final picked = await showModalBottomSheet<bool>(
+    final picked = await showFlowDialog<bool>(
       context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
-              child: Text(
-                'التحديثات التلقائية',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Text(
-                'التحقق من التحديثات عند فتح البرنامج فقط — التثبيت نفسه بيحتاج تأكيدك دايمًا.',
-                style: TextStyle(fontSize: 14, color: _iosGrayText),
-              ),
-            ),
-            _autoCheckOption(ctx, true, 'تشغيل'),
-            _autoCheckOption(ctx, false, 'إيقاف'),
-            const SizedBox(height: 12),
-          ],
-        ),
+      title: const Text('التحديثات التلقائية'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'التحقق من التحديثات عند فتح البرنامج فقط — التثبيت نفسه بيحتاج تأكيدك دايمًا.',
+            style: TextStyle(fontSize: 14, color: _iosGrayText),
+          ),
+          const SizedBox(height: 8),
+          _autoCheckOption(context, true, 'تشغيل'),
+          _autoCheckOption(context, false, 'إيقاف'),
+        ],
       ),
     );
     if (picked == null || !mounted) return;
@@ -427,9 +415,9 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
   Future<void> _showError(String reason) async {
     setState(() => _error = reason);
     if (!mounted) return;
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => FlowDialog(
         title: const Text('تعذر التحديث'),
         content: Text(reason),
         actions: [
@@ -443,9 +431,9 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
   }
 
   Future<void> _showPermissionGuidance() async {
-    final open = await showDialog<bool>(
+    final open = await showGlassDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => FlowDialog(
         title: const Text('إذن التثبيت مطلوب'),
         content: const Text(
             'عشان البرنامج يثبّت التحديث، لازم تسمح للتطبيق بتثبيت التطبيقات من مصادر غير معروفة من إعدادات الموبايل.'),

@@ -1,7 +1,9 @@
 // Modifications batch (2026-11-26) tests:
-// - A1: the bottom nav pill scrolls horizontally — all 8 tabs are
-//   reachable on a narrow phone screen (the products tab was cut off
-//   on the owner's Infinix), and the spread look is kept when they fit.
+// - A1 (v1.1.7): the bottom nav pill holds exactly the 5 v1.1.7 tabs
+//   (الإحصائيات، الطلبات، المنتجات، الإشعارات، الإعدادات) — all five
+//   fit on a 360px phone with no scrolling, spread across the full
+//   width when they fit, draggable with a spring settle, and badges
+//   render on top of the tab icon (99+ cap).
 // - A2: the template grid edit validation (pure logic).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,29 +12,42 @@ import 'package:storeadmin/theme/flow_theme.dart';
 
 const _icons = [
   Icons.analytics_outlined,
-  Icons.inventory_2_outlined,
-  Icons.category_outlined,
   Icons.receipt_long_outlined,
-  Icons.style_outlined,
-  Icons.feedback_outlined,
-  Icons.group_outlined,
+  Icons.inventory_2_outlined,
+  Icons.notifications_outlined,
   Icons.settings_outlined,
 ];
 
 const _labels = [
-  'الرئيسية',
-  'المنتجات',
-  'الأقسام',
+  'الإحصائيات',
   'الطلبات',
-  'القوالب',
-  'الشكاوى',
-  'الفريق',
+  'المنتجات',
+  'الإشعارات',
   'الإعدادات',
 ];
 
+Widget _pill(int selected, ValueChanged<int> onTap,
+    {List<int>? badges}) {
+  return MaterialApp(
+    home: Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        body: const SizedBox.shrink(),
+        bottomNavigationBar: FlowNavPill(
+          selectedIndex: selected,
+          onDestinationSelected: onTap,
+          icons: _icons,
+          labels: _labels,
+          badges: badges,
+        ),
+      ),
+    ),
+  );
+}
+
 void main() {
-  group('FlowNavPill horizontal scroll (A1)', () {
-    testWidgets('all 8 tabs are reachable on a 360px phone screen',
+  group('FlowNavPill five tabs (A1)', () {
+    testWidgets('all 5 tabs fit and are tappable on a 360px phone screen',
         (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1.0;
@@ -40,44 +55,21 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       var selected = 0;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Scaffold(
-              body: const SizedBox.shrink(),
-              bottomNavigationBar: FlowNavPill(
-                selectedIndex: selected,
-                onDestinationSelected: (i) => selected = i,
-                icons: _icons,
-                labels: _labels,
-              ),
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_pill(selected, (i) => selected = i));
       await tester.pumpAndSettle();
 
-      // The last tab starts off-screen on a narrow phone: it must
-      // become reachable by scrolling, then tappable.
-      await tester.scrollUntilVisible(
-        find.text('الإعدادات'),
-        100,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
+      // No scrolling in the v1.1.7 pill: every tab is hit-testable
+      // where it stands on a narrow phone.
+      for (final label in _labels) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      expect(find.byType(Scrollable), findsNothing);
+
       await tester.tap(find.text('الإعدادات'));
       await tester.pumpAndSettle();
-      expect(selected, 7);
+      expect(selected, 4);
 
-      // And the first tab is reachable again by scrolling back.
-      await tester.scrollUntilVisible(
-        find.text('الرئيسية'),
-        100,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('الرئيسية'));
+      await tester.tap(find.text('الإحصائيات'));
       await tester.pumpAndSettle();
       expect(selected, 0);
     });
@@ -89,32 +81,53 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Scaffold(
-              body: SizedBox.shrink(),
-              bottomNavigationBar: FlowNavPill(
-                selectedIndex: 0,
-                onDestinationSelected: _noop,
-                icons: _icons,
-                labels: _labels,
-              ),
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_pill(0, _noop));
       await tester.pumpAndSettle();
 
-      // No scrolling needed on a wide screen: every tab is
-      // hit-testable where it stands, and the last tab sits near
-      // the far edge (spread, not clustered at one side).
       expect(find.text('الإعدادات').hitTestable(), findsOneWidget);
-      expect(find.text('الرئيسية').hitTestable(), findsOneWidget);
+      expect(find.text('الإحصائيات').hitTestable(), findsOneWidget);
       final lastCenter = tester.getCenter(find.text('الإعدادات'));
-      final firstCenter = tester.getCenter(find.text('الرئيسية'));
+      final firstCenter = tester.getCenter(find.text('الإحصائيات'));
       expect((lastCenter.dx - firstCenter.dx).abs(), greaterThan(600));
+    });
+
+    testWidgets('drag follows the finger and springs back to center',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(_pill(0, _noop));
+      await tester.pumpAndSettle();
+
+      final start = tester.getCenter(find.text('الإحصائيات'));
+      // 60px drag: the gesture recognizer eats ~20px of slop before
+      // tracking starts, so the pill should end up near its 36px clamp.
+      await tester.drag(find.byType(FlowNavPill), const Offset(60, 0));
+      await tester.pump();
+      final dragged = tester.getCenter(find.text('الإحصائيات'));
+      // Follows the finger (clamped at 36px) …
+      expect(dragged.dx - start.dx, greaterThan(15));
+      expect(dragged.dx - start.dx, lessThanOrEqualTo(36.5));
+      // … then settles gracefully back to center.
+      await tester.pumpAndSettle();
+      final settled = tester.getCenter(find.text('الإحصائيات'));
+      expect((settled.dx - start.dx).abs(), lessThan(1));
+    });
+
+    testWidgets('badges render counts and cap at 99+', (tester) async {
+      await tester.pumpWidget(
+          _pill(0, _noop, badges: const [0, 3, 0, 12, 0]));
+      await tester.pumpAndSettle();
+      expect(find.text('3'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
+      expect(find.text('0'), findsNothing);
+
+      await tester.pumpWidget(
+          _pill(0, _noop, badges: const [0, 0, 0, 150, 0]));
+      await tester.pumpAndSettle();
+      expect(find.text('99+'), findsOneWidget);
     });
   });
 
@@ -140,3 +153,4 @@ void main() {
 }
 
 void _noop(int _) {}
+

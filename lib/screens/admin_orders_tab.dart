@@ -36,6 +36,11 @@ class _OrdersTabState extends State<_OrdersTab> {
   bool _loadingMore = false;
   Object? _error;
 
+  // v1.1.7: status filter chips. null = الكل (paginated, as before);
+  // a status loads one filtered page (fetchOrdersByStatus, no
+  // composite index) instead of paginating.
+  String? _statusFilter;
+
   // Orphan orders (M1 audit-split backstop, 2026-11-27): the audit
   // entry lands post-commit, so a crash can leave an order with no
   // matching entry. The check scans the 100 most recent orders;
@@ -91,6 +96,20 @@ class _OrdersTabState extends State<_OrdersTab> {
       setState(() => _loadingMore = true);
     }
     try {
+      if (_statusFilter != null) {
+        final docs =
+            await Backend.instance.fetchOrdersByStatus(_statusFilter!);
+        if (!mounted) return;
+        setState(() {
+          _docs.clear();
+          _docs.addAll(docs);
+          _lastDoc = null;
+          _hasMore = false;
+          _isLoading = false;
+          _loadingMore = false;
+        });
+        return;
+      }
       final page = await Backend.instance.fetchOrdersPage(
         startAfter: refresh ? null : _lastDoc,
         pageSize: _pageSize,
@@ -114,12 +133,78 @@ class _OrdersTabState extends State<_OrdersTab> {
     }
   }
 
+  void _setStatusFilter(String? status) {
+    if (_statusFilter == status) return;
+    setState(() => _statusFilter = status);
+    _loadPage(refresh: true);
+  }
+
+  /// Horizontal status chips: الكل + the 8 order statuses + a
+  /// "طلبات ناقصة" chip (live count) that opens the drafts page.
+  Widget _statusChips() {
+    return FutureBuilder<int>(
+      future: Backend.instance.newDraftsCount(),
+      builder: (context, snap) {
+        final count = snap.data ?? 0;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _FilterChip(
+                  label: 'الكل',
+                  selected: _statusFilter == null,
+                  onTap: () => _setStatusFilter(null),
+                ),
+              ),
+              for (final entry in Backend.orderStatusLabels.entries)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: _FilterChip(
+                    label: entry.value,
+                    selected: _statusFilter == entry.key,
+                    onTap: () => _setStatusFilter(entry.key),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _FilterChip(
+                  label:
+                      count > 0 ? 'طلبات ناقصة ($count)' : 'طلبات ناقصة',
+                  selected: false,
+                  onTap: () => widget.onOpenIncompleteOrders?.call(),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return _loading();
     if (_error != null) return _streamError(_error!);
     return Column(
       children: [
+        _statusChips(),
+        // Complaints live here now (v1.1.7): daily customer work,
+        // not a setting — one tap opens the full complaints page.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          child: _FlowRow(
+            leading: Icon(Icons.feedback_outlined,
+                color: StoreGlass.of(context).accent),
+            title: const Text('الشكاوى'),
+            subtitle: const Text('شكاوى العملاء الواردة من الموقع'),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () =>
+                _pushTabPage(context, 'الشكاوى', const _FeedbackTab()),
+          ),
+        ),
         // Incomplete drafts banner (2026-11-27): a compact card at
         // the top when new drafts exist; tapping opens the
         // Incomplete Orders tab. Hidden when there are none.
@@ -280,10 +365,10 @@ Future<void> _showOrderDetail(
   final legalNext = (Backend.orderTransitions[status] ?? [])
       .where((s) => s != 'expired')
       .toList();
-  await showDialog<void>(
+  await showGlassDialog<void>(
     context: context,
     builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
+      builder: (c, setState) => FlowDialog(
         title: const Text('تفاصيل الطلب'),
         content: SingleChildScrollView(
           child: StaggeredScope(

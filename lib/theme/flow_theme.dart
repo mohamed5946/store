@@ -116,7 +116,9 @@ ThemeData flowThemeData(FlowThemeVariant variant) {
       ),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: tokens.cardTop,
+      // Translucent glass so even a plain AlertDialog reads as
+      // glass; the blur comes from showGlassDialog / FlowDialog.
+      backgroundColor: tokens.cardTop.withValues(alpha: 0.70),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(FlowTokens.radiusL),
         side: BorderSide(color: tokens.glassBorder),
@@ -549,7 +551,11 @@ class FlowDialog extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.fromLTRB(22, 20, 22, 14),
             decoration: BoxDecoration(
-              color: tokens.cardTop.withValues(alpha: 0.92),
+              // Transparent glass (v1.1.7): the fill is mostly clear
+              // and the shell blur frosts whatever is behind the
+              // popup; the full-screen blur in showGlassDialog does
+              // the rest, so text stays readable over any screen.
+              color: tokens.cardTop.withValues(alpha: 0.70),
               borderRadius: BorderRadius.circular(FlowTokens.radiusL),
               border: Border.all(color: tokens.glassBorder, width: 1),
               boxShadow: [
@@ -578,14 +584,11 @@ class FlowDialog extends StatelessWidget {
                 content,
                 if (actions.isNotEmpty) ...[
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      for (var i = 0; i < actions.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        actions[i],
-                      ],
-                    ],
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: actions,
                   ),
                 ],
               ],
@@ -597,6 +600,48 @@ class FlowDialog extends StatelessWidget {
   }
 }
 
+/// Shows a frosted-glass popup (v1.1.7): the whole background behind
+/// the popup blurs (full-screen BackdropFilter) under a light scrim,
+/// so the popup reads as transparent glass and its text stays
+/// readable over any screen. Every popup in the redesign goes
+/// through here (or [showFlowDialog]). Weighted, calm entrance:
+/// fade + a small scale-up, no popping.
+Future<T?> showGlassDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.black.withValues(alpha: 0.30),
+    transitionDuration: const Duration(milliseconds: 250),
+    useRootNavigator: false,
+    pageBuilder: (ctx, _, __) => Stack(
+      children: [
+        // Full-screen blur behind the popup — the Apple-style frost.
+        Positioned.fill(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+            child: Container(color: Colors.transparent),
+          ),
+        ),
+        Center(child: builder(ctx)),
+      ],
+    ),
+    transitionBuilder: (ctx, animation, _, child) => FadeTransition(
+      opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.96, end: 1).animate(
+          CurvedAnimation(parent: animation, curve: Curves.easeOut),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
+
 Future<T?> showFlowDialog<T>({
   required BuildContext context,
   Widget? title,
@@ -604,10 +649,9 @@ Future<T?> showFlowDialog<T>({
   List<Widget> actions = const [],
   bool barrierDismissible = true,
 }) {
-  return showDialog<T>(
+  return showGlassDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
-    useRootNavigator: false,
     builder: (ctx) => FlowDialog(
       title: title,
       content: content,
@@ -626,11 +670,31 @@ Future<T?> showFlowDialog<T>({
 /// (extendBody), so the screen behind the rounded ends stays
 /// visible — the corners are transparent, never an opaque rectangle.
 /// The selected destination keeps its gold gradient pill.
-class FlowNavPill extends StatelessWidget {
+/// Floating liquid-glass pill nav bar — the app's liquid visual
+/// language, theme-aware (DeliveryFlow's GlassNavBar shape: r30
+/// floating pill, shell blur, selected gradient pill), with the
+/// Apple-style liquid-glass drag: press the bar and drag it
+/// left/right — it follows the finger and springs back to center
+/// with an elastic settle. Follow-finger only: dragging never
+/// reorders tabs and never changes the selection.
+/// - Liquid Gloss: full LONA treatment — navy glass over the blobs,
+///   26px shell blur, gold glow shadow beneath the pill.
+/// - Gloss Morphism: calmer frosted glass — translucent card, 12px
+///   shell blur, softer shadow.
+/// The glass is TRANSPARENT (low-alpha frost + blur, like
+/// DeliveryFlow): the screen shows through the bar. The pill floats:
+/// the scaffold extends the body under it (extendBody), so the
+/// screen behind the rounded ends stays visible — the corners are
+/// transparent, never an opaque rectangle.
+/// The selected destination keeps its gold gradient pill.
+/// Five items share the width (Expanded) so they always fit without
+/// scrolling; [badges] shows an unread-count dot on a tab.
+class FlowNavPill extends StatefulWidget {
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
   final List<IconData> icons;
   final List<String> labels;
+  final List<int>? badges;
 
   const FlowNavPill({
     super.key,
@@ -638,66 +702,109 @@ class FlowNavPill extends StatelessWidget {
     required this.onDestinationSelected,
     required this.icons,
     required this.labels,
+    this.badges,
   });
+
+  @override
+  State<FlowNavPill> createState() => _FlowNavPillState();
+}
+
+class _FlowNavPillState extends State<FlowNavPill>
+    with SingleTickerProviderStateMixin {
+  /// How far the pill may be pulled from center while dragging.
+  static const double _maxDrag = 36;
+
+  late final AnimationController _spring;
+  Animation<double>? _springAnim;
+  double _offset = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _spring = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    );
+  }
+
+  @override
+  void dispose() {
+    _spring.dispose();
+    super.dispose();
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    // A new drag kills the settle animation — the bar follows the
+    // finger 1:1 until release.
+    _spring.stop();
+    setState(() {
+      _offset = (_offset + details.delta.dx).clamp(-_maxDrag, _maxDrag);
+    });
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (_offset == 0) return;
+    _springAnim = Tween<double>(begin: _offset, end: 0).animate(
+      CurvedAnimation(parent: _spring, curve: Curves.elasticOut),
+    )..addListener(() {
+        setState(() => _offset = _springAnim!.value);
+      });
+    _spring.forward(from: 0);
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = StoreGlass.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(30),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: tokens.blurShell,
-            sigmaY: tokens.blurShell,
-          ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  tokens.cardTop.withValues(alpha: 0.92),
-                  tokens.cardBottom.withValues(alpha: 0.92),
-                ],
+      child: Transform.translate(
+        offset: Offset(_offset, 0),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragUpdate: _onDragUpdate,
+          onHorizontalDragEnd: _onDragEnd,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(30),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(
+                sigmaX: tokens.blurShell,
+                sigmaY: tokens.blurShell,
               ),
-              borderRadius: BorderRadius.circular(30),
-              border: Border.all(color: tokens.glassBorder, width: 1),
-              boxShadow: [
-                BoxShadow(
-                  color: tokens.accent.withValues(alpha: 0.22),
-                  blurRadius: 28,
-                  offset: const Offset(0, 10),
-                ),
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            // A1 (2026-11-26): the pill scrolls horizontally — with 8
-            // tabs the row overflows a phone screen and the last tab
-            // was cut off. The ConstrainedBox keeps the old spread
-            // look when everything fits (the Row stretches to the
-            // viewport width and spaceAround distributes the tabs);
-            // when the tabs are wider than the viewport the pill
-            // scrolls instead of clipping. The pill look itself
-            // (r30, blur, gradient, gold selected pill) is unchanged.
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints:
-                      BoxConstraints(minWidth: constraints.maxWidth),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      for (var i = 0; i < labels.length; i++) _item(context, i),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                decoration: BoxDecoration(
+                  // Transparent glass (DeliveryFlow dark-mode frost):
+                  // mostly clear, the blur does the work, thin border
+                  // + shadow define the shape.
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withValues(alpha: 0.12),
+                      Colors.white.withValues(alpha: 0.05),
                     ],
                   ),
+                  borderRadius: BorderRadius.circular(30),
+                  border: Border.all(color: tokens.glassBorder, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: tokens.accent.withValues(alpha: 0.22),
+                      blurRadius: 28,
+                      offset: const Offset(0, 10),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < widget.labels.length; i++)
+                      Expanded(child: _item(context, i)),
+                  ],
                 ),
               ),
             ),
@@ -709,15 +816,18 @@ class FlowNavPill extends StatelessWidget {
 
   Widget _item(BuildContext context, int i) {
     final tokens = StoreGlass.of(context);
-    final selected = i == selectedIndex;
+    final selected = i == widget.selectedIndex;
+    final badge = (widget.badges != null && i < widget.badges!.length)
+        ? widget.badges![i]
+        : 0;
     return Pressable(
-      onTap: () => onDestinationSelected(i),
+      onTap: () => widget.onDestinationSelected(i),
       pressedScale: 0.9,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
         padding:
-            EdgeInsets.symmetric(horizontal: selected ? 16 : 10, vertical: 8),
+            EdgeInsets.symmetric(horizontal: selected ? 12 : 6, vertical: 8),
         decoration: selected
             ? BoxDecoration(
                 borderRadius: const BorderRadius.all(Radius.circular(20)),
@@ -734,18 +844,54 @@ class FlowNavPill extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              icons[i],
-              size: 24,
-              color: selected ? tokens.accentText : tokens.textSecondary,
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  widget.icons[i],
+                  size: 24,
+                  color: selected ? tokens.accentText : tokens.textSecondary,
+                ),
+                if (badge > 0)
+                  Positioned(
+                    top: -4,
+                    right: -10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 1),
+                      constraints: const BoxConstraints(
+                          minWidth: 16, minHeight: 16),
+                      decoration: BoxDecoration(
+                        color: tokens.danger,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.85),
+                            width: 1),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        badge > 99 ? '99+' : '$badge',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 2),
-            Text(
-              labels[i],
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? tokens.accentText : tokens.textSecondary,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                widget.labels[i],
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? tokens.accentText : tokens.textSecondary,
+                ),
               ),
             ),
           ],
@@ -754,6 +900,7 @@ class FlowNavPill extends StatelessWidget {
     );
   }
 }
+
 
 Widget flowLoading() {
   return Builder(
@@ -867,3 +1014,4 @@ class FlowEmptyState extends StatelessWidget {
     );
   }
 }
+
