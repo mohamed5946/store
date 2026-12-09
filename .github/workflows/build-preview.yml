@@ -8,6 +8,8 @@
 name: Build Store Admin APK (preview)
 
 on:
+  push:
+    branches: [store-admin-v1.1.7]
   workflow_dispatch:
 
 permissions:
