@@ -8,7 +8,13 @@ name: Rebuild SEO Product Pages
 # hourly schedule below is inert until this workflow is merged to
 # main. Merging also means the hourly run deploys to production —
 # that needs Mohamed's approval.
+# The push trigger below exists only so the workflow can be test-run
+# on this branch before merge (dispatch requires the workflow to
+# exist on the default branch). A push here always deploys to the
+# preview channel only — the live step requires ref == main.
 on:
+  push:
+    branches: [seo-product-pages]
   schedule:
     - cron: '0 * * * *'
   workflow_dispatch:
