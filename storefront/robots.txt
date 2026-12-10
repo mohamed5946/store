@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://store-3384c.web.app/sitemap.xml

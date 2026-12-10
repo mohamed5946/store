@@ -2298,12 +2298,26 @@ function productCard(p) {
   const visual = cover
     ? `<img src="${esc(cover)}" alt="${esc(p.name)}" loading="lazy" />`
     : esc(initialOf(p.name));
+  /* The card is a real link to the product's static page
+   * (/product/<id>/) so crawlers can reach it and it opens in a new
+   * tab — while a plain click still opens the in-page detail view
+   * (see the delegated click handler: it intercepts plain clicks).
+   * The add-to-cart button stays outside the link: a button inside
+   * an anchor is invalid and would navigate on every add.
+   * Spacing is kept exact with inline padding (the frozen classic
+   * template stylesheet cannot take new rules): the link body's
+   * bottom padding moves to the foot, so the gap to the price row
+   * stays 14px as before. */
   return `
   <article class="product" data-id="${p.id}">
-    <div class="product-visual">${visual}</div>
-    <div class="product-body">
-      <h3>${esc(p.name)}</h3>
-      ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
+    <a class="product-link" href="/product/${p.id}/" style="display:block;color:inherit;text-decoration:none">
+      <div class="product-visual">${visual}</div>
+      <div class="product-body" style="padding-bottom:0">
+        <h3>${esc(p.name)}</h3>
+        ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
+      </div>
+    </a>
+    <div class="product-body" style="padding-top:0">
       <div class="price-row">
         ${salePriceHtml(p)}
         <button class="add-btn" data-add="${p.id}" aria-label="أضف للسلة">+</button>
@@ -3608,7 +3622,16 @@ document.addEventListener('click', (e) => {
   const cat = e.target.closest('[data-cat]');
   if (cat) { filter = cat.dataset.cat; gridExpanded = false; renderPills(); renderProducts(); refreshCatalog(); recordStep('category'); return; }
   const prod = e.target.closest('.product');
-  if (prod) { openProduct(prod.dataset.id); return; }
+  if (prod) {
+    /* Card links: a modifier click (ctrl/cmd/shift) or a middle-click
+     * follows the card's real /product/<id>/ link (new tab/window);
+     * a plain left-click opens the in-page detail view as before and
+     * must not navigate away. */
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    openProduct(prod.dataset.id);
+    return;
+  }
   const inc = e.target.closest('[data-inc]');
   if (inc) return changeQty(inc.dataset.inc, 1);
   const dec = e.target.closest('[data-dec]');
